@@ -18,7 +18,7 @@ corrects invalid dates by adjusting the day to the last valid day of the month.
 For example, "2025-02-29" becomes "2025-02-28" since 2025 is not a leap year.
 }
 \examples{
-fix_invalid_ymd_vec(c("2025-02-29", "2024-11-31", "2025-05-15"))
-# Returns: "2025-02-28", "2024-11-30", "2025-05-15"
+fix_invalid_dmy_vec(c("29.02.2025", "31.11.2024", "15.05.2025"))
+# Returns: "28.2.2025", "30.11.2024", "15.5.2025"
 
 }

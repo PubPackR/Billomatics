@@ -1,6 +1,6 @@
 Package: Billomatics
 Title: Download and Wrangle Billomat Data
-Version: 0.0.0.9187
+Version: 0.0.0.9188
 Authors@R: 
     person("Johannes", "Leder", , "johannes.leder@gmail.com", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0002-6413-4513"))
@@ -40,7 +40,8 @@ Imports:
     pool
 Remotes:
     url::https://cran.r-project.org/src/contrib/Archive/log4r/log4r_0.4.4.tar.gz,
-    PubPackR/secretsR@d8666021aefcbb670c106a8fe96ad4737d1a06e2
+    PubPackR/secretsR@d8666021aefcbb670c106a8fe96ad4737d1a06e2,
+    JanMarvin/msoc@ee8c45bd4c22e351a58ebe6278f2493c7e7a52c1
 License: `use_mit_license()`, `use_gpl3_license()` or friends to pick a
     license
 Encoding: UTF-8
@@ -51,8 +52,10 @@ Suggests:
     mockery,
     DT,
     msoc,
+    openxlsx,
     RSQLite,
     withr,
-    webfakes
+    webfakes,
+    xml2
 Config/testthat/edition: 3
 Config/roxygen2/version: 8.0.0
