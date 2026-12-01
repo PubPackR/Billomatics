@@ -1,12 +1,12 @@
 Package: Billomatics
 Title: Download and Wrangle Billomat Data
-Version: 0.0.0.9186
+Version: 0.0.0.9187
 Authors@R: 
     person("Johannes", "Leder", , "johannes.leder@gmail.com", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0002-6413-4513"))
 Description: The package allows to download and wrangle billomat data and crm data into a df to work with.
 Imports:
-    secretsR (>= 0.2.0),
+    secretsR (>= 0.3.0),
     googlesheets4,
     googledrive,
     magrittr,
@@ -40,7 +40,7 @@ Imports:
     pool
 Remotes:
     url::https://cran.r-project.org/src/contrib/Archive/log4r/log4r_0.4.4.tar.gz,
-    PubPackR/secretsR@ef27b47610de34f69e8d3f920030900601a6d041
+    PubPackR/secretsR@d8666021aefcbb670c106a8fe96ad4737d1a06e2
 License: `use_mit_license()`, `use_gpl3_license()` or friends to pick a
     license
 Encoding: UTF-8

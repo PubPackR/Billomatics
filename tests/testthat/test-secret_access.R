@@ -259,11 +259,12 @@ test_that("billomatics_interactive() really is interactive()", {
 
 test_that("billomatics_on_gsm() tracks the backend", {
   # Guards the other seam the same way. Without this, hard-coding it to FALSE
-  # would route every gsm call site down the file branch with nothing failing.
+  # would route every gsm call site down the non-gsm branch with nothing failing.
+  # The non-gsm backend is "env": secretsR 0.3.0 removed "file" and stops on it.
   withr::with_envvar(c(SF_SECRET_BACKEND = "gsm"), {
     expect_true(billomatics_on_gsm())
   })
-  withr::with_envvar(c(SF_SECRET_BACKEND = "file"), {
+  withr::with_envvar(c(SF_SECRET_BACKEND = "env"), {
     expect_false(billomatics_on_gsm())
   })
 })
