@@ -1,6 +1,12 @@
 
 test_that("filter_positions_to_bill", {
 
+  # The function keeps rows with Startdatum_Vertrag <= today(). The fixtures
+  # were made on 2024-06-06, so freeze the date to that day.
+  testthat::local_mocked_bindings(
+    today = function(...) as.Date("2024-06-06")
+  )
+
   df_sap_posten <- openxlsx::read.xlsx(testthat::test_path("Copy of EXPORT_test.xlsx")) %>%
     filter(Document.Type %in% c(
       "SE",

@@ -16,11 +16,14 @@ test_that("dsgvo_email_tombstone is stable + person-bound", {
 })
 
 test_that("get_deletion_pepper reads env then key-file, errors when neither", {
+  # Pin a non-gsm backend: under gsm the pepper comes from Secret Manager and
+  # the env/key-file branches under test are never reached.
+  local_mocked_bindings(.package = "secretsR", secret_backend = function() "env")
   withr::with_envvar(c(DELETION_LOG_PEPPER = "secret-xyz"), {
     expect_equal(Billomatics::get_deletion_pepper(), "secret-xyz")
   })
   withr::with_envvar(c(DELETION_LOG_PEPPER = NA), {
-    kf <- tempfile(); writeLines("file-pepper", kf); on.exit(unlink(kf))
+    kf <- tempfile(); writeLines("file-pepper", kf); on.exit(unlink(kf), add = TRUE)
     expect_equal(Billomatics::get_deletion_pepper(key_file = kf), "file-pepper")
     expect_error(Billomatics::get_deletion_pepper())
   })

@@ -19,6 +19,9 @@ testthat::test_that("create_header_billing_info_text", {
 
 
 testthat::test_that("get_deviating_invoice_recipient",{
+  # These fixtures were never committed (.gitignore has *.rds, which also matches .RDS).
+  fixtures <- c("df_info_invoice_recipient_test.RDS", "df_info_deviating_recipient_out.RDS")
+  testthat::skip_if_not(all(file.exists(testthat::test_path(fixtures))), "fixtures missing from the repository")
   df_info_test <-  readRDS(testthat::test_path("df_info_invoice_recipient_test.RDS"))
   df_info_rec_out <- readRDS(testthat::test_path("df_info_deviating_recipient_out.RDS"))
 
@@ -32,6 +35,9 @@ testthat::test_that("get_deviating_invoice_recipient",{
 
 
 testthat::test_that("create_invoice_recipient",{
+  # These fixtures were never committed (.gitignore has *.rds, which also matches .RDS).
+  fixtures <- c("df_doc_invoice_recipient_test.RDS", "df_info_invoice_recipient_test.RDS", "create_invoice_recipient_out.RDS")
+  testthat::skip_if_not(all(file.exists(testthat::test_path(fixtures))), "fixtures missing from the repository")
   df_doc_test<- readRDS(testthat::test_path("df_doc_invoice_recipient_test.RDS"))
   df_info_test <-  readRDS(testthat::test_path("df_info_invoice_recipient_test.RDS"))
 
