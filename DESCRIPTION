@@ -37,9 +37,11 @@ Imports:
     R.utils,
     yaml,
     openxlsx2,
-    pool
+    openxlsx,
+    pool,
+    xml2
 Remotes:
-    url::https://cran.r-project.org/src/contrib/Archive/log4r/log4r_0.4.4.tar.gz,
+    log4r=url::https://cran.r-project.org/src/contrib/Archive/log4r/log4r_0.4.4.tar.gz,
     PubPackR/secretsR@d8666021aefcbb670c106a8fe96ad4737d1a06e2,
     JanMarvin/msoc@ee8c45bd4c22e351a58ebe6278f2493c7e7a52c1
 License: `use_mit_license()`, `use_gpl3_license()` or friends to pick a
@@ -52,10 +54,8 @@ Suggests:
     mockery,
     DT,
     msoc,
-    openxlsx,
     RSQLite,
     withr,
-    webfakes,
-    xml2
+    webfakes
 Config/testthat/edition: 3
 Config/roxygen2/version: 8.0.0
