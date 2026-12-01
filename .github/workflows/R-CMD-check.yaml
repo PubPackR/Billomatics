@@ -10,12 +10,12 @@
 # creates an Asana task. It is in .Rbuildignore, so R CMD check never runs it.
 #
 # error-on "error": a failing test or an R CMD check ERROR fails the run.
-# WARNINGs and NOTEs are reported but do not fail it yet. On 01.12.2026 there
-# were 5 WARNINGs and 4 NOTEs. Tightening this belongs to the code-standards
-# work (spec docs/specs/2026-12-01-pipeline-reliability.md, W5).
+# WARNINGs and NOTEs are reported but do not fail it yet. On 01.12.2026 the run
+# on Ubuntu reported 7 WARNINGs and 1 NOTE. Tightening this belongs to the
+# code-standards work (spec docs/specs/2026-12-01-pipeline-reliability.md, W5).
 #
-# No --as-cran: Billomatics is not a CRAN package, and the CRAN incoming check
-# only adds a WARNING about the submission (new package, license field).
+# No --as-cran: Billomatics is not a CRAN package. The flag adds the CRAN
+# incoming check, which is about a submission to CRAN.
 
 name: R-CMD-check
 
