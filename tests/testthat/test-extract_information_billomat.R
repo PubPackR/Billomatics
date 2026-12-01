@@ -40,7 +40,7 @@ test_that("get_information_from_comments_cpc", {
   df_comments_cpc <- readRDS(testthat::test_path(
     "comments_test_cpc_out.RDS"
   )) %>%
-    mutate(document_id = as.numeric(document_id))
+    mutate(document_id = as.character(document_id))
 
   ## run the function
   fun_out <- get_information_from_comments(
@@ -57,7 +57,8 @@ test_that("get_information_from_comments_rechnungsinformation", {
   df_comments <- readRDS(testthat::test_path("comments_test.RDS"))
   df_comments_rechnungsinfo <- readRDS(testthat::test_path(
     "comments_test_rechnungsInfo_out.RDS"
-  ))
+  )) %>%
+    mutate(document_id = as.character(document_id))
 
   ## run the function
   fun_out <- get_information_from_comments(
@@ -113,18 +114,25 @@ testthat::test_that("consolidate_information from comments and document", {
   df_doc_note_test <- readRDS(testthat::test_path("note_test_out.RDS"))
   df_comment_test <- readRDS(testthat::test_path(
     "comments_test_rechnungsInfo_out.RDS"
-  ))
+  )) %>%
+    mutate(document_id = as.character(document_id))
 
   ## output
+  # document_id is character since 18b05b3. Row order is not part of the
+  # contract (document rows precede comment rows since cbb4550), so both
+  # sides are sorted before comparing.
+  sort_rows <- function(df) arrange(ungroup(df), document_id, key, value)
 
   df_consolidate_intro_test <- readRDS(testthat::test_path(
     "consolidateInfo_intro_out.RDS"
   )) %>%
-    mutate(document_id = as.numeric(document_id))
+    mutate(document_id = as.character(document_id)) %>%
+    sort_rows()
   df_consolidate_note_test <- readRDS(testthat::test_path(
     "consolidateInfo_note_out.RDS"
   )) %>%
-    mutate(document_id = as.numeric(document_id))
+    mutate(document_id = as.character(document_id)) %>%
+    sort_rows()
 
   ## run the function
   fun_out <- consolidate_invoice_information(
@@ -133,12 +141,12 @@ testthat::test_that("consolidate_information from comments and document", {
   )
 
   ## testing if the CPC campaign information is retrieved
-  testthat::expect_equal(fun_out, df_consolidate_intro_test)
+  testthat::expect_equal(sort_rows(fun_out), df_consolidate_intro_test)
 
   fun_out <- consolidate_invoice_information(
     df_Billing_information_comment = df_comment_test,
     df_Billing_information_document = df_doc_note_test
   )
 
-  testthat::expect_equal(fun_out, df_consolidate_note_test)
+  testthat::expect_equal(sort_rows(fun_out), df_consolidate_note_test)
 })
