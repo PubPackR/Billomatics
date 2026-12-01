@@ -16,6 +16,8 @@
 #' @param ssh_key_path Path to the SSH key used to access the production database.
 #' @param ssl_cert_path Path to the SSL certificate file for the database connection.
 #' @param local_dbname, local_host, local_port, local_user, local_pw Parameters for configuring the local database connection.
+#'        Without `local_pw` (`NULL` or `""`, as `shinymanager::key()` gives in an Entra session) the password is
+#'        asked once per R session and then reused from memory.
 #' @param local_password_is_product Logical. No longer used: since 0.0.0.9179 the table sync needs no decrypt
 #'        key. Kept so existing calls keep working.
 #' @param load_in_memory Logical. Currently not used. Default is `FALSE`.
