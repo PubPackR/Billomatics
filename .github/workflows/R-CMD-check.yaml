@@ -51,6 +51,18 @@ jobs:
           extra-packages: any::rcmdcheck
           needs: check
 
+      # log4r 0.4.4 in its own step, as on the server, where the host and the
+      # Shiny image install it before Billomatics. Not in DESCRIPTION's Remotes:
+      # the server installs Billomatics with remotes, which cannot read the
+      # log4r=url:: spelling pak needs (Shiny-0 workflow 06, 03.12.2026). Not in
+      # extra-packages: pak then also installs log4r's Suggests, and one of them
+      # (loggit) is no longer on CRAN.
+      - name: Install log4r 0.4.4, as on the server
+        shell: Rscript {0}
+        run: |
+          install.packages("https://cran.r-project.org/src/contrib/Archive/log4r/log4r_0.4.4.tar.gz", repos = NULL, type = "source")
+          stopifnot(packageVersion("log4r") == "0.4.4")
+
       - uses: r-lib/actions/check-r-package@v2
         with:
           args: 'c("--no-manual")'
