@@ -46,9 +46,15 @@ jobs:
           r-version: release
           use-public-rspm: true
 
+      # log4r is pinned to 0.4.4 here, not in DESCRIPTION's Remotes. The server
+      # installs Billomatics with remotes, which cannot read the log4r=url::
+      # spelling pak needs (Shiny-0 workflow 06, 03.12.2026). The host and the
+      # Shiny image install log4r 0.4.4 in their own step before Billomatics.
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
-          extra-packages: any::rcmdcheck
+          extra-packages: |
+            any::rcmdcheck
+            log4r@0.4.4
           needs: check
 
       - uses: r-lib/actions/check-r-package@v2
