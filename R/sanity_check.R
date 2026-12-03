@@ -8,10 +8,8 @@
 # ----- Settings ----------------------------------------------------------------
 
 ## ----- libraries -----
-library(dplyr)
-library(DBI)
-library(jsonlite)
-library(log4r)
+# Imported in R/Billomatics-package.R. A library() call here would only run
+# when the package is built or loaded from source, never in a job's session.
 
 ################################################################################-
 # ----- Sanity Check Reporting --------------------------------------------------
@@ -81,7 +79,7 @@ report_sanity_check <- function(
 
 
   # ----- Interactive mode: log only, no DB/Asana ------------------------------
-  if (interactive()) {
+  if (billomatics_interactive()) {
     .log("warn", paste0("check_message: ", check_message))
     return(invisible(check_passed))
   }

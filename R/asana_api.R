@@ -7,10 +7,8 @@
 # ----- Settings ----------------------------------------------------------------
 
 ## ----- libraries -----
-library(jsonlite)
-library(httr2)
-library(dplyr)
-library(log4r)
+# Imported in R/Billomatics-package.R. A library() call here would only run
+# when the package is built or loaded from source, never in a job's session.
 
 ################################################################################-
 # ----- Get information -----
