@@ -16,8 +16,6 @@
 #' @param ssh_key_path Path to the SSH key used to access the production database.
 #' @param ssl_cert_path Path to the SSL certificate file for the database connection.
 #' @param local_dbname, local_host, local_port, local_user, local_pw Parameters for configuring the local database connection.
-#'        Without `local_pw` (`NULL` or `""`, as `shinymanager::key()` gives in an Entra session) the password is
-#'        asked once per R session and then reused from memory.
 #' @param local_password_is_product Logical. No longer used: since 0.0.0.9179 the table sync needs no decrypt
 #'        key. Kept so existing calls keep working.
 #' @param load_in_memory Logical. Currently not used. Default is `FALSE`.
@@ -120,12 +118,13 @@ postgres_connect <- function(postgres_keys = NULL,
 
     message("ℹ️ Interaktiver Modus erkannt – verbinde mit lokaler PostgreSQL-Datenbank")
     if (is.null(con)) { # Wenn keine Connection übergeben wird, dann erstelle eine neue
-      if (!local_db_password_given(local_pw)) { # Wenn kein Passwort übergeben wird, dann frage es ab
+      if (is.null(local_pw)) { # Wenn kein Passwort übergeben wird, dann frage es ab
         # Only the local database's password: since 0.0.0.9179 nothing else
         # (no keys database, no production credential) is unlocked with it.
-        # Asked once per R session: Entra logins have no key() to pass here.
-        local_pw <- local_db_password(local_user)
-        if (!local_db_password_given(local_pw)) { # Wenn immer noch kein Passwort übergeben wird, dann stoppe die Funktion
+        local_pw <- getPass::getPass(sprintf(
+          "Password of your local PostgreSQL user '%s' (local database, not production):", local_user
+        ))
+        if (is.null(local_pw)) { # Wenn immer noch kein Passwort übergeben wird, dann stoppe die Funktion
           stop("Bitte entweder eine bestehende Connection übergeben oder das Passwort für die lokale DB angeben.")
         }
       }
@@ -133,7 +132,6 @@ postgres_connect <- function(postgres_keys = NULL,
 
       con <- result$connection
       local_pw <- result$local_pw  # optional: updated password
-      remember_local_db_password(local_user, local_pw)
     }
 
     # Wenn keine Tabellen angegeben sind, gebe nur die Verbindung zurück
@@ -325,66 +323,6 @@ recursive_search <- function(x) {
     lapply(x, recursive_search)
   }
 }
-
-#' Passwords of local PostgreSQL users, kept for the running R session only
-#' @noRd
-.local_db_passwords <- new.env(parent = emptyenv())
-
-#' Whether a usable local database password was passed
-#'
-#' @param local_pw Value passed as `local_pw`, e.g. `shinymanager::key()`,
-#'   which is NULL or "" in an Entra session.
-#' @return TRUE for a non-empty character scalar.
-#' @noRd
-local_db_password_given <- function(local_pw) {
-  # ---- start ---- #
-  is.character(local_pw) && length(local_pw) == 1 && !is.na(local_pw) && nzchar(local_pw)
-}
-
-#' Ask for the password of the local PostgreSQL user
-#'
-#' Separate function so tests can replace the prompt.
-#'
-#' @param local_user Name of the local PostgreSQL user.
-#' @return The entered password or NULL.
-#' @noRd
-ask_local_db_password <- function(local_user) {
-  # ---- start ---- #
-  getPass::getPass(sprintf(
-    "Password of your local PostgreSQL user '%s' (local database, not production):", local_user
-  ))
-}
-
-#' Password of the local PostgreSQL user for this R session
-#'
-#' Returns the password that already connected once in this R session, so an
-#' app with Entra login asks only once instead of for every connection (spec
-#' Q83 in shinymanager docs/specs/2026-11-30-entra-secure-app.md). The password
-#' stays in memory and is never written to disk.
-#'
-#' @param local_user Name of the local PostgreSQL user.
-#' @param ask Function asking for the password. Injected in tests.
-#' @return The password, or NULL if none was entered.
-#' @noRd
-local_db_password <- function(local_user, ask = ask_local_db_password) {
-  # ---- start ---- #
-  cached <- .local_db_passwords[[local_user]]
-  if (local_db_password_given(cached)) return(cached)
-  ask(local_user)
-}
-
-#' Remember the local database password after a successful connection
-#'
-#' @param local_user Name of the local PostgreSQL user.
-#' @param local_pw Password that connected.
-#' @return Nothing.
-#' @noRd
-remember_local_db_password <- function(local_user, local_pw) {
-  # ---- start ---- #
-  if (local_db_password_given(local_pw)) assign(local_user, local_pw, envir = .local_db_passwords)
-  invisible(NULL)
-}
-
 
 #' Connect to PostgreSQL with Retry on Password Failure
 #'
