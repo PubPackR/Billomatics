@@ -636,8 +636,10 @@ postgres_log_data_selection <- function(con, original_input, success = TRUE, err
 #' Bei Fehlern wird dies ebenfalls protokolliert und der Fehler erneut geworfen.
 #'
 #' @examples
+#' \dontrun{
 #' tbl <- dplyr::tbl(con, "some_table")
 #' df <- collect_and_log(tbl)
+#' }
 #'
 #' @export
 collect_and_log <- function(tbl, con = get("con", envir = globalenv())) {

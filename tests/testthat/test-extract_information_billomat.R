@@ -1,6 +1,5 @@
 library(tidyverse)
 library(testthat)
-source(here::here("R", "extract_information_billomat_functions.R"))
 
 test_that("fixed_commont_typos in note", {
   ## get the datasets

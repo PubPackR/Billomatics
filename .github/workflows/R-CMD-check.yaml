@@ -1,0 +1,58 @@
+# Runs the test suite and R CMD check on every pull request and every push to main.
+#
+# Nothing here deploys. Installing Billomatics on the server stays a separate,
+# deliberate step (merge is not a release).
+#
+# Secrets: CI holds no Google credentials. SF_SECRET_BACKEND=env makes secretsR
+# resolve from environment variables, so no test reads a real secret.
+#
+# tests/test_sanity_check_integration.R writes to the production database and
+# creates an Asana task. It is in .Rbuildignore, so R CMD check never runs it.
+#
+# error-on "error": a failing test or an R CMD check ERROR fails the run.
+# WARNINGs and NOTEs are reported but do not fail it yet. On 01.12.2026 the run
+# on Ubuntu reported 7 WARNINGs and 1 NOTE. Tightening this belongs to the
+# code-standards work (spec docs/specs/2026-12-01-pipeline-reliability.md, W5).
+#
+# No --as-cran: Billomatics is not a CRAN package. The flag adds the CRAN
+# incoming check, which is about a submission to CRAN.
+
+name: R-CMD-check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  R-CMD-check:
+    # Ubuntu, like the server and the job images.
+    runs-on: ubuntu-latest
+
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      R_KEEP_PKG_SOURCE: yes
+      SF_SECRET_BACKEND: env
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::rcmdcheck
+          needs: check
+
+      - uses: r-lib/actions/check-r-package@v2
+        with:
+          args: 'c("--no-manual")'
+          error-on: '"error"'
+          upload-snapshots: true

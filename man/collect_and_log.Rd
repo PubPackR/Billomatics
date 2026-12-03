@@ -23,7 +23,9 @@ Diese Namen werden in eine Protokolltabelle geschrieben.
 Bei Fehlern wird dies ebenfalls protokolliert und der Fehler erneut geworfen.
 }
 \examples{
+\dontrun{
 tbl <- dplyr::tbl(con, "some_table")
 df <- collect_and_log(tbl)
+}
 
 }
