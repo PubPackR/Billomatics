@@ -420,6 +420,8 @@ connect_with_retry <- function(postgres_keys, local_pw, local_host, local_port, 
 #' @importFrom getPass getPass
 #' @keywords internal
 establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, passwd = "", timeout = 60) {
+  # ssh is a Suggests: only interactive sessions open an SSH connection.
+  billomatics_require("ssh", "an SSH connection to the server (postgres_connect() in an interactive session)")
   if (!file.exists(ssh_key_path)) {
     stop("Die angegebene SSH-Key-Datei existiert nicht: ", ssh_key_path)
   }

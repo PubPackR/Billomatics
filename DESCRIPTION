@@ -1,6 +1,6 @@
 Package: Billomatics
 Title: Download and Wrangle Billomat Data
-Version: 0.0.0.9192
+Version: 0.0.0.9193
 Authors@R: 
     person("Johannes", "Leder", , "johannes.leder@gmail.com", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0002-6413-4513"))
@@ -39,7 +39,10 @@ Imports:
     openxlsx2,
     openxlsx,
     pool,
-    xml2
+    xml2,
+    base64enc,
+    hms,
+    openssl
 Remotes:
     PubPackR/secretsR@d8666021aefcbb670c106a8fe96ad4737d1a06e2,
     JanMarvin/msoc@ee8c45bd4c22e351a58ebe6278f2493c7e7a52c1
@@ -55,6 +58,9 @@ Suggests:
     msoc,
     RSQLite,
     withr,
-    webfakes
+    webfakes,
+    shinymanager,
+    ssh,
+    xlsx
 Config/testthat/edition: 3
 Config/roxygen2/version: 8.0.0

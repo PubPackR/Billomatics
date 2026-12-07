@@ -60,6 +60,7 @@ save_downloadable_excel <- function(data, billomat_key, file_name, dashboard_nr_
 
  .Deprecated("save_downloadable_excel_2", package = "Billomatics",
               msg = "save_downloadable_excel() is deprecated. Please use save_downloadable_excel_2() instead.")
+  billomatics_require("xlsx", "save_downloadable_excel(); save_downloadable_excel_2() works without it")
 
   # Generate a random password for Excel file encryption
   pwd_excel <- generate_password(12)

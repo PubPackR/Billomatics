@@ -379,6 +379,8 @@ retrieve_and_store_db <- function (content,
                                    billomatID = billomatID,
                                    billomatDB = billomatDB,
                                    encryption_key_db = encryption_key_db){
+  # Checked before the API calls, so no data is fetched that cannot be stored.
+  billomatics_require("shinymanager", "the encrypted local Billomat database")
   data <-retrieveData(content,
                       per_page = 250,
                       billomatApiKey = billomatApiKey,
@@ -627,6 +629,9 @@ convert_list_to_tibble <- function(df_list){
 #' @param keys_db the encryption key for the database
 #' @export
 create_new_database <- function(billomatDB, content, data_db,keys_db){
+  # Checked before the table is dropped, so a missing package cannot leave the
+  # database without the table.
+  billomatics_require("shinymanager", "the encrypted local Billomat database")
   if (DBI::dbExistsTable(billomatDB, name = content))
   {
     DBI::dbRemoveTable(billomatDB, name = content)
@@ -778,7 +783,8 @@ get_all_client_properties <-function(content = "`client-property-values`",
                                      billomatID = billomatID,
                                      billomatDB = billomatDB,
                                      encryption_key_db = encryption_db){
-
+  # Checked before the API calls and before the table is dropped.
+  billomatics_require("shinymanager", "the encrypted local Billomat database")
 
   data <- Billomatics::retrieveData(content = content,
                                     per_page = 250,

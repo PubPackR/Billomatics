@@ -151,6 +151,15 @@ test_that("billomatics_require errors actionably for an absent optional package"
   expect_null(billomatics_require("stats"))
 })
 
+test_that("billomatics_require names the purpose it is given", {
+  expect_error(
+    billomatics_require("a.package.that.does.not.exist", "the encrypted local Billomat database"),
+    "'a.package.that.does.not.exist' is required for the encrypted local Billomat database but is not installed",
+    fixed = TRUE
+  )
+  expect_null(billomatics_require("stats", "anything"))
+})
+
 test_that("get_billomatApiKey never prints the password", {
   # The previous implementation ran message("key is set to: ", key) -- the
   # password, on stderr, on every call, from an EXPORTED function in a public
