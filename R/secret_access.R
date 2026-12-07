@@ -15,18 +15,21 @@ billomatics_interactive <- function() {
   interactive()
 }
 
-#' Fail with an actionable message when an optional Google package is absent
+#' Fail with an actionable message when an optional package is absent
 #'
-#' bigrquery is a Suggests: it is not installed on every host, and a hard
-#' Imports would make installing Billomatics fail there entirely.
+#' bigrquery, shinymanager, ssh and xlsx are Suggests: none of them is installed
+#' everywhere Billomatics runs, and a hard Imports would make installing
+#' Billomatics fail, or pull the package into images that never use it.
 #'
 #' @param pkg Package name.
+#' @param purpose What the package is needed for, as it reads after
+#'   "is required for". The default is the text of the authentication services.
 #' @return NULL, invisibly. Errors if the package is unavailable.
 #' @noRd
-billomatics_require <- function(pkg) {
+billomatics_require <- function(pkg, purpose = "this authentication service") {
   # ---- start ---- #
   if (!requireNamespace(pkg, quietly = TRUE)) {
-    stop(sprintf("'%s' is required for this authentication service but is not installed", pkg),
+    stop(sprintf("'%s' is required for %s but is not installed", pkg, purpose),
          call. = FALSE)
   }
   invisible(NULL)

@@ -192,6 +192,7 @@ get_tables_billomat <-
   function(db_table_name = "confirmations",
            billomatDB = billomatDB,
            encryption_key_db = encryption_key_db) {
+    billomatics_require("shinymanager", "the encrypted local Billomat database")
     # here I read the whole table with db_name from the billomat db
    shinymanager::read_db_decrypt(billomatDB, db_table_name,encryption_key_db)
   }
