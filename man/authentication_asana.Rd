@@ -10,17 +10,18 @@ authentication_asana(args)
 \item{args}{Additional Input Parameter, only needed through FlowForce Job}
 }
 \value{
-\code{character[2]}: the legacy data key, then the Asana access token.
+\code{character[2]}: \code{NA}, then the Asana access token.
 }
 \description{
-Returns \code{c(legacy_data_key, asana_access_token)}.
+Returns \code{c(NA_character_, asana_access_token)}.
 }
 \details{
-Element \verb{[1]} is the data key \code{base-02-asana_auswertung} encrypts its pipeline
-output with and \verb{base-18_export_billomat2sap} reads it back with. It is a
-DIFFERENT string from billomat's - each service has its own password - so it
-resolves to \code{studyflix-legacy-data-key-asana} under \code{gsm} and cannot be
-collapsed into the billomat key.
+Element \verb{[1]} used to be a data key, \code{studyflix-legacy-data-key-asana} under
+\code{gsm}. Nothing encrypts with it any more: every \code{keys$asana[1]} line is
+commented out and \verb{base-data/Asana/} holds only plain files. So it is no
+longer read, and the secret can be deleted.
 
-Same one-prompt threading as \code{authentication_billomat()}; see its note.
+The element stays, as \code{NA}, because callers read the token as
+\code{keys$asana[2]}. Dropping it would move the token to \verb{[1]} and hand every
+one of them \code{NA} as their token.
 }

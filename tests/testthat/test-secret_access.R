@@ -58,8 +58,8 @@ test_that("billomatics_secret does not prompt under the gsm backend", {
 })
 
 test_that("a key resolved once is reused, not prompted for twice", {
-  # The defect this guards: billomat and asana derive element [1] and the API
-  # key from the same password. Two prompts means an operator who types
+  # The defect this guards: billomat derives element [1] and the API key from
+  # the same password. Two prompts means an operator who types
   # differently the second time gets a data key that does not match the
   # credential, and nothing detects it.
   prompts <- 0L
@@ -102,8 +102,8 @@ test_that("billomatics_legacy_data_key rejects an unknown key and picks the righ
   )
   expect_identical(billomatics_legacy_data_key("billomat", NULL),
                    "studyflix-legacy-data-key-billomat")
-  expect_identical(billomatics_legacy_data_key("asana", NULL),
-                   "studyflix-legacy-data-key-asana")
+  # The asana data key is retired: asking for it is an error.
+  expect_error(billomatics_legacy_data_key("asana", NULL), "unknown legacy data key")
   expect_error(billomatics_legacy_data_key("crm", NULL), "unknown legacy data key")
 })
 
