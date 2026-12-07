@@ -61,9 +61,9 @@ billomatics_file_key <- function(args) {
 #' Resolve the file-backend password once
 #'
 #' Separate from billomatics_secret() so a function needing several secrets
-#' under one password prompts once and threads the result. For billomat and
-#' asana that is a correctness requirement rather than a convenience: element
-#' `[1]` of their return value and the credential itself must derive from the same
+#' under one password prompts once and threads the result. For billomat that
+#' is a correctness requirement rather than a convenience: element
+#' `[1]` of its return value and the credential itself must derive from the same
 #' password, and an operator typing differently on a second prompt would
 #' otherwise produce a data key that silently does not match.
 #'
@@ -183,13 +183,14 @@ billomatics_parse_json <- function(json, name) {
 #' it is a stored secret, so call sites reading `keys$billomat[1]` to decrypt
 #' base-data/ keep working after cutover.
 #'
-#' There are TWO. A sweep of every encrypt_object()/decrypt_object() call site
-#' across the organisation (2026-08-20) found ~49 passing `keys$billomat[1]` and 9
-#' passing `keys$asana[1]`: base-02-asana_auswertung writes its pipeline output
-#' under the Asana password and base-18 reads it back. Those are different
-#' strings, so a single key would leave base-02's data unreadable.
+#' Only billomat has one. The sweep of 2026-08-20 also found 9 sites passing
+#' `keys$asana[1]`, the key of base-02-asana_auswertung's pipeline output. By
+#' 2026-12 all of them were commented out and base-data/Asana/ held only plain
+#' files, so `authentication_asana()` stopped asking for that key and
+#' `studyflix-legacy-data-key-asana` is retired. Asking for it here is an error,
+#' not a read of a secret that may already be gone.
 #'
-#' @param which "billomat" or "asana".
+#' @param which "billomat", the only data key left.
 #' @param args The positional argument from authentication_process().
 #' @param key An already-resolved password, or NULL to resolve one.
 #' @param prompt Text shown when a password is needed interactively.
@@ -198,12 +199,12 @@ billomatics_parse_json <- function(json, name) {
 billomatics_legacy_data_key <- function(which, args, key = NULL,
                                         prompt = "Enter the password: ") {
   # ---- start ---- #
-  if (!which %in% c("billomat", "asana")) {
+  if (!identical(which, "billomat")) {
     stop(sprintf("unknown legacy data key: '%s'", which), call. = FALSE)
   }
   if (billomatics_on_gsm()) {
-    # Constructed rather than literal; the two full names are
-    # studyflix-legacy-data-key-billomat and studyflix-legacy-data-key-asana.
+    # Constructed rather than literal; the full name is
+    # studyflix-legacy-data-key-billomat.
     return(billomatics_gsm_secret(paste0("studyflix-legacy-data-key-", which)))
   }
   if (is.null(key)) key <- billomatics_resolve_key(args, prompt)

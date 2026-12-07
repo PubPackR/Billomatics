@@ -193,24 +193,24 @@ authentication_GDrive <- function(args) {
 }
 #' authentication_asana
 #'
-#' Returns `c(legacy_data_key, asana_access_token)`.
+#' Returns `c(NA_character_, asana_access_token)`.
 #'
-#' Element `[1]` is the data key `base-02-asana_auswertung` encrypts its pipeline
-#' output with and `base-18_export_billomat2sap` reads it back with. It is a
-#' DIFFERENT string from billomat's - each service has its own password - so it
-#' resolves to `studyflix-legacy-data-key-asana` under `gsm` and cannot be
-#' collapsed into the billomat key.
+#' Element `[1]` used to be a data key, `studyflix-legacy-data-key-asana` under
+#' `gsm`. Nothing encrypts with it any more: every `keys$asana[1]` line is
+#' commented out and `base-data/Asana/` holds only plain files. So it is no
+#' longer read, and the secret can be deleted.
 #'
-#' Same one-prompt threading as `authentication_billomat()`; see its note.
+#' The element stays, as `NA`, because callers read the token as
+#' `keys$asana[2]`. Dropping it would move the token to `[1]` and hand every
+#' one of them `NA` as their token.
 #'
 #' @param args Additional Input Parameter, only needed through FlowForce Job
-#' @return `character[2]`: the legacy data key, then the Asana access token.
+#' @return `character[2]`: `NA`, then the Asana access token.
 authentication_asana <- function(args) {
   # ---- start ---- #
-  prompt <- "Enter the password for Asana: "
-  key <- billomatics_file_key_or_null(args, prompt)
-  c(billomatics_legacy_data_key("asana", args, key = key, prompt = prompt),
-    billomatics_secret("studyflix-asana-token", args, prompt, key = key))
+  c(NA_character_,
+    billomatics_secret("studyflix-asana-token", args,
+                       "Enter the password for Asana: "))
 }
 #' authentication_msgraph
 #'
