@@ -1301,3 +1301,4 @@ post_complete_invoices <- function(billomatID,
 
 
 
+# Deliberate violation for PR 57, reverted in the next commit. # nolint
