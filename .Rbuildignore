@@ -7,3 +7,4 @@
 ^one-off$
 ^CRM_API_OVERVIEW\.md$
 ^tests/test_sanity_check_integration\.R$
+^tools$

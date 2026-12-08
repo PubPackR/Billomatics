@@ -16,6 +16,10 @@
 #
 # No --as-cran: Billomatics is not a CRAN package. The flag adds the CRAN
 # incoming check, which is about a submission to CRAN.
+#
+# The lint job checks R/ against the code standards of studyflix-apps "Lint
+# folders" (tools/lint_package.R): a new violation fails it, the existing ones
+# are listed in tools/lint_exceptions.txt.
 
 name: R-CMD-check
 
@@ -68,3 +72,42 @@ jobs:
           args: 'c("--no-manual")'
           error-on: '"error"'
           upload-snapshots: true
+
+  lint:
+    # Pinned like studyflix-apps "Lint folders", because another lintr counts
+    # differently: R 4.5.2 as in r-runtime, lintr 3.4.0 and xml2 from Posit Package
+    # Manager's snapshot of 2026-10-12. Raising one means re-recording
+    # tools/lint_exceptions.txt in the same pull request. Billomatics' own
+    # dependencies are not installed: object_usage_linter is off, and every other
+    # linter only parses the code.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    env:
+      LINT_REPOS: https://packagemanager.posit.co/cran/__linux__/noble/2026-10-12
+
+    steps:
+      # Two commits deep: on a pull request HEAD is the merge commit GitHub built,
+      # and its first parent the base, which the runner diffs against to point at
+      # the hits on changed lines.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: "4.5.2"
+          # The packages come from the dated snapshot, not from the latest binaries.
+          use-public-rspm: false
+
+      - name: Install lintr 3.4.0
+        shell: Rscript {0}
+        run: |
+          install.packages(c("lintr", "xml2"), repos = Sys.getenv("LINT_REPOS"))
+          for (p in c("lintr", "xml2")) cat(p, format(packageVersion(p)), "\n")
+          stopifnot(packageVersion("lintr") == "3.4.0")
+
+      - name: Lint R/
+        env:
+          LINT_CHANGED_FROM: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: Rscript tools/lint_package.R
