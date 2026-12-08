@@ -81,7 +81,9 @@ jobs:
     # dependencies are not installed: object_usage_linter is off, and every other
     # linter only parses the code.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # As in "Lint folders". Installing R 4.5.2 goes through apt and took 12.5
+    # minutes on a slow mirror (08.12.2026); 15 minutes cancelled two runs.
+    timeout-minutes: 30
 
     env:
       LINT_REPOS: https://packagemanager.posit.co/cran/__linux__/noble/2026-10-12
