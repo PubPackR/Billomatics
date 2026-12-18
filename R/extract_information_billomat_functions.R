@@ -114,8 +114,12 @@ get_extracted_information <- function(df, field) {
         )
       )
   }
+  # map_dfr() over no rows gives a tibble without a note column, which unnest() cannot take
+  if (nrow(df) == 0) {
+    return(tibble(id = df$id, note = character()))
+  }
   purrr::map_dfr(
-    1:nrow(df),
+    seq_len(nrow(df)),
     ~ extract_note(df[., ], field = field),
     .progress = TRUE
   ) %>%
@@ -446,7 +450,7 @@ get_laufzeiten_information <- function(df) {
     summarise(
       Laufzeit_Start = min(dmy(Start), na.rm = TRUE),
       Laufzeit_Ende = max(dmy(Ende), na.rm = TRUE)
-    ) |>
+    ) %>%
     mutate(
       Laufzeit_Start = ymd(Laufzeit_Start),
       Laufzeit_Ende = ymd(Laufzeit_Ende)
@@ -498,24 +502,24 @@ get_impressions_and_bonus <- function(df, field2extract = "description") {
   field <- field2extract
   extracted_information <-
     Billomatics::get_extracted_information(df, field = field)
-  extracted_information |>
+  extracted_information %>%
     mutate(
       video = str_detect(note, "Video Ads") &
         !str_detect(
           note,
           "Aktion|Angebots|Besonderheiten|Leistungsbeginn:|Ende"
         )
-    ) |>
-    filter(video) |>
+    ) %>%
+    filter(video) %>%
     mutate(
       kontingent = str_extract_all(note, ".*(=?Video Ads)"),
       kontingent1 = str_remove_all(kontingent, pattern = "[:Alpha:]|\\.")
-    ) |>
+    ) %>%
     separate(
       kontingent1,
       into = c("Impressionen", "Bonus1", "Bonus2", "Bonus3", "Bonus4"),
       sep = "\\+"
-    ) |>
+    ) %>%
     mutate(
       Impressionen = as.numeric(str_remove_all(Impressionen, "[:punct:]")),
       Bonus1 = as.numeric(str_remove_all(Bonus1, "[:punct:]")),
@@ -523,12 +527,12 @@ get_impressions_and_bonus <- function(df, field2extract = "description") {
       Bonus3 = as.numeric(str_remove_all(Bonus3, "[:punct:]")),
       Bonus4 = as.numeric(str_remove_all(Bonus4, "[:punct:]")),
       Bonus = rowSums(across(contains("Bonus")), na.rm = TRUE)
-    ) |>
-    group_by(id) |>
+    ) %>%
+    group_by(id) %>%
     summarise(
       Impressionen = sum(Impressionen, na.rm = TRUE),
       Bonus = sum(Bonus, na.rm = TRUE)
-    ) |>
+    ) %>%
     # mutate(rel_Bonus = Bonus/Impressionen,
     #        cut_Bonus = cut(rel_Bonus,breaks = c(-Inf,0,.1,.2,.3,Inf)),
     #        cut_Impressions = cut(Impressionen, breaks = c(-Inf,4500,9000,20000,50000,70000,140000,Inf))) |>

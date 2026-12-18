@@ -221,7 +221,7 @@ create_crm_company <- function(headers, df) {
   # Iterate over every row and collect responses
   all_responses <- tibble::tibble()
 
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     # Prepare company data
     company_data <- list(
       company = list(
@@ -290,7 +290,7 @@ update_crm_company <- function(headers, df) {
   validate_attachable_id(df)
 
   # Iterate over every row
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     # Build company data list - only with fields that have values
     company_data <- list(company = list())
 

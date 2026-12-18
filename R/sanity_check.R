@@ -103,7 +103,10 @@ report_sanity_check <- function(
   if (!is.na(existing_gid) && nchar(existing_gid) > 0) {
     task_details <- tryCatch(
       get_asana_task_details(existing_gid, asana_api_token, logger),
-      error = function(e) NULL
+      error = function(e) {
+        .log("warn", paste("Asana ticket lookup failed:", conditionMessage(e)))
+        NULL
+      }
     )
 
     if (!is.null(task_details)) {

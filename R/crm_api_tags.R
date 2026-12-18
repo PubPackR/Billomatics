@@ -127,7 +127,7 @@ add_crm_tag <- function(headers, df) {
   # Iterate over every row and collect responses
   all_responses <- tibble::tibble()
 
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
 
     #generate body string with person_id and pool_name
     body_string <- paste0(
@@ -212,7 +212,7 @@ remove_crm_tag <- function(headers, df) {
   validate_custom_fields_id(df)
 
   # iterate over every row in to_remove and generate DELETE Request
-  for (r in 1:nrow(df)) {
+  for (r in seq_len(nrow(df))) {
     url <- build_crm_delete_url(
       df$attachable_type[r],
       df$attachable_id[r],

@@ -1,6 +1,6 @@
 Package: Billomatics
 Title: Download and Wrangle Billomat Data
-Version: 0.0.0.9196
+Version: 0.0.0.9197
 Authors@R: 
     person("Johannes", "Leder", , "johannes.leder@gmail.com", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0002-6413-4513"))
@@ -53,6 +53,7 @@ Roxygen: list(markdown = TRUE)
 Suggests:
     testthat (>= 3.2.0),
     bigrquery,
+    dbplyr,
     mockery,
     DT,
     msoc,

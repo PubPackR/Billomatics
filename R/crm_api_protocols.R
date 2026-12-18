@@ -71,7 +71,7 @@ get_central_station_protocols <- function(api_key, filter_by = FALSE, filter_vec
       }
     }
   } else {
-    for (i in 1:length(filter_vector)) {
+    for (i in seq_along(filter_vector)) {
       for (page in 1:pages) {
         should_continue <- tryCatch({
           response <- crm_GET2(
@@ -136,7 +136,7 @@ get_central_station_attachments <- function(api_key, protocols_vector) {
   # create an data.frame for attachments
   attachments <- tidyr::tibble()
 
-  for (i in 1:length(protocols_vector)) {
+  for (i in seq_along(protocols_vector)) {
     tryCatch({
       response <- crm_GET2(
         paste0(
@@ -210,7 +210,8 @@ move_crm_protocols <- function(headers, protocol_ids, target_person_id) {
   )
 
   for (i in seq_along(protocol_ids)) {
-    tryCatch({
+    # NULL when the request went through, the error's message when it threw
+    request_error <- tryCatch({
       body_string <- paste0(
         '{"protocol": {"person_ids": [', target_person_id, "]}}"
       )
@@ -228,11 +229,13 @@ move_crm_protocols <- function(headers, protocol_ids, target_person_id) {
       if (!results$success[i]) {
         results$error_message[i] <- paste0("HTTP ", status)
       }
+      NULL
     },
-    error = function(cond) {
-      results$success[i] <<- FALSE
-      results$error_message[i] <<- cond$message
-    })
+    error = function(cond) cond$message)
+    if (!is.null(request_error)) {
+      results$success[i] <- FALSE
+      results$error_message[i] <- request_error
+    }
 
     if (i %% 50 == 0) {
       message(sprintf("Moved %d / %d protocols", i, length(protocol_ids)))
@@ -281,7 +284,8 @@ delete_crm_protocols <- function(headers, protocol_ids) {
   )
 
   for (i in seq_along(protocol_ids)) {
-    tryCatch({
+    # NULL when the request went through, the error's message when it threw
+    request_error <- tryCatch({
       response <- crm_DELETE2(
         paste0("https://api.centralstationcrm.net/api/protocols/", protocol_ids[i]),
         headers
@@ -294,11 +298,13 @@ delete_crm_protocols <- function(headers, protocol_ids) {
       if (!results$success[i]) {
         results$error_message[i] <- paste0("HTTP ", status)
       }
+      NULL
     },
-    error = function(cond) {
-      results$success[i] <<- FALSE
-      results$error_message[i] <<- cond$message
-    })
+    error = function(cond) cond$message)
+    if (!is.null(request_error)) {
+      results$success[i] <- FALSE
+      results$error_message[i] <- request_error
+    }
 
     if (i %% 50 == 0) {
       message(sprintf("Deleted %d / %d protocols", i, length(protocol_ids)))

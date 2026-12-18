@@ -713,16 +713,13 @@ collect_and_log <- function(tbl, con = get("con", envir = globalenv())) {
 #'
 #' @keywords internal
 extract_all_table_names <- function(x) {
-  result <- list()
-
-  recursive_search(x)
+  result <- recursive_search(x)
 
   if (length(result) == 0) {
     return(as.character(x$x))
   } else {
-    return(bind_rows(result) %>%
-             unlist(use.names = FALSE) %>%
-             unique() %>%
-             setdiff("name"))
+    # Each element is a join's table_names: `name` holds the tables, a subquery's name is "".
+    table_names <- unlist(lapply(result, function(join_tables) as.character(join_tables$name)), use.names = FALSE)
+    return(setdiff(table_names, ""))
   }
 }

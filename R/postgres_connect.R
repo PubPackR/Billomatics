@@ -177,15 +177,6 @@ postgres_connect <- function(postgres_keys = NULL,
       # → gelten als "available" für FK-Constraints
       available_tables <- setdiff(needed_tables, tables_to_pull)
 
-      required_packages <- c("DBI", "RPostgres", "RSQLite", "ssh", "getPass", "shinymanager", "utils")
-
-      for (pkg in required_packages) {
-        if (!requireNamespace(pkg, quietly = TRUE)) {
-          install.packages(pkg)
-        }
-        suppressPackageStartupMessages(library(pkg, character.only = TRUE))
-      }
-
       # Verwende bestehende SSH-Session falls verfügbar
       if (!is.null(ssh_session_for_check)) {
         results <- ssh_session_for_check[[2]]  # SSH-Key für Wiederverwendung
@@ -238,7 +229,11 @@ postgres_connect <- function(postgres_keys = NULL,
               "SELECT definition FROM pg_views WHERE schemaname = '%s' AND viewname = '%s'",
               parts[1], parts[2]
             ))$definition
-          }, error = function(e) NULL)
+          }, error = function(e) {
+            warning(sprintf("View %s: its new definition could not be read, the saved one is restored: %s",
+                            table_name, conditionMessage(e)), call. = FALSE)
+            NULL
+          })
           if (!is.null(fresh_def) && length(fresh_def) == 1) {
             idx <- which(paste0(saved_views$schemaname, ".", saved_views$viewname) == table_name)
             saved_views$definition[idx] <- fresh_def
@@ -250,6 +245,9 @@ postgres_connect <- function(postgres_keys = NULL,
       # Gesicherte Views wiederherstellen (mit Retry für Abhängigkeitsreihenfolge)
       if (nrow(saved_views) > 0) {
         remaining <- seq_len(nrow(saved_views))
+        # A view can fail because a view it depends on is not back yet, so failures are only
+        # reported after the last attempt, with that attempt's error
+        restore_errors <- rep(NA_character_, nrow(saved_views))
         for (attempt in 1:3) {
           failed <- c()
           for (i in remaining) {
@@ -258,14 +256,17 @@ postgres_connect <- function(postgres_keys = NULL,
             view_def <- saved_views$definition[i]
             view_full <- paste0(view_schema, ".", view_name)
 
-            success <- tryCatch({
+            restore_error <- tryCatch({
               sql <- sprintf('CREATE OR REPLACE VIEW "%s"."%s" AS %s', view_schema, view_name, view_def)
               DBI::dbExecute(con, sql)
               if (verbose) message(sprintf("✔ View wiederhergestellt: %s", view_full))
-              TRUE
-            }, error = function(e) FALSE)
+              NULL
+            }, error = function(e) conditionMessage(e))
 
-            if (!success) failed <- c(failed, i)
+            if (!is.null(restore_error)) {
+              failed <- c(failed, i)
+              restore_errors[i] <- restore_error
+            }
           }
           if (length(failed) == 0) break
           remaining <- failed
@@ -273,8 +274,8 @@ postgres_connect <- function(postgres_keys = NULL,
         # Verbliebene Fehler melden
         for (i in remaining) {
           if (i %in% failed) {
-            message(sprintf("⚠ View %s.%s konnte nicht wiederhergestellt werden",
-                            saved_views$schemaname[i], saved_views$viewname[i]))
+            message(sprintf("⚠ View %s.%s konnte nicht wiederhergestellt werden: %s",
+                            saved_views$schemaname[i], saved_views$viewname[i], restore_errors[i]))
           }
         }
       }
@@ -313,19 +314,19 @@ postgres_connect <- function(postgres_keys = NULL,
 
 #' Recursively Search for Table Names in a Nested List
 #'
-#' Durchsucht rekursiv ein List-Objekt nach `table_names` und speichert sie global.
+#' Searches a nested list, such as a `lazy_query`, for `table_names` elements at any depth.
 #'
-#' @param x Eine Liste oder ein verschachteltes Objekt aus `lazy_query`.
-#' @return Kein Rückgabewert – füllt globalen `result`-Vektor.
+#' @param x A list or a nested object from `lazy_query`.
+#' @return A list of every `table_names` element found, outer ones first; an empty list when
+#'   there is none.
 #'
 #' @keywords internal
 recursive_search <- function(x) {
-  if (is.list(x)) {
-    if (!is.null(x$table_names)) {
-      result[[length(result) + 1]] <<- x$table_names
-    }
-    lapply(x, recursive_search)
+  if (!is.list(x)) {
+    return(list())
   }
+  found <- if (!is.null(x[["table_names"]])) list(x[["table_names"]]) else list()
+  c(found, do.call(c, lapply(unname(x), recursive_search)))
 }
 
 #' Connect to PostgreSQL with Retry on Password Failure
@@ -596,6 +597,16 @@ postgres_pull_production_tables <- function(table = NULL,
   return(ssh_session[[2]])
 }
 
+#' Open the SSH session to the production host
+#'
+#' Connects as application-user to shiny.studyflix.info with the given key, or with
+#' `C:/Users/<user>/.ssh/id_rsa` when none is given.
+#'
+#' @param ssh_key_path Path to the private SSH key, or `NULL` for the default path.
+#' @param preset_ssh_key The key's passphrase; empty or `NULL` asks for it.
+#' @return `list(session, passphrase)` from `establish_ssh_connection()`, or `list(NULL, NULL)` with a
+#'   warning when the key file does not exist.
+#' @noRd
 connect_to_studyflix_ssh <- function(ssh_key_path = NULL, preset_ssh_key = "") {
   # SSH-Key automatisch bestimmen, falls nicht angegeben
   if (is.null(ssh_key_path)) {
@@ -639,6 +650,19 @@ remote_psql <- function(psql_args) {
   paste('psql "service=studyflix"', psql_args)
 }
 
+#' Download one production table over SSH
+#'
+#' Reads the table's metadata, counts its rows and copies them in chunks with psql over the SSH
+#' session, ordered by the primary key, then converts the columns with `apply_column_types()`. The
+#' session is renewed after every fifth chunk.
+#'
+#' @param table Fully qualified table name, `"schema.table"`.
+#' @param ssh_session `list(session, passphrase)` from `connect_to_studyflix_ssh()`.
+#' @param ssh_key_path,preset_ssh_key Key path and passphrase for renewing the session.
+#' @param chunk_size Rows per chunk.
+#' @param verbose `TRUE` reports each step.
+#' @return `list(data, metadata, ssh_session)`, or `NULL` when a query or a chunk fails.
+#' @noRd
 load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_key_path,
                                         preset_ssh_key = preset_ssh_key, chunk_size = 10000,
                                         verbose = FALSE) {
@@ -747,7 +771,8 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     status <- as.integer(parts[2])
 
     # Fehlerbehandlung
-    if (status != 0 || (grepl("error", data_part, ignore.case = TRUE) & grepl("^ERROR:", output, ignore.case = TRUE))) {
+    if (status != 0 ||
+          (grepl("error", data_part, ignore.case = TRUE) && grepl("^ERROR:", output, ignore.case = TRUE))) {
       error_msg <- if (grepl("error", data_part, ignore.case = TRUE)) data_part else "Unbekannter Fehler"
       message(sprintf("❌ Fehler bei Chunk %d: %s", chunk_num, error_msg))
       return(NULL)
@@ -819,6 +844,13 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
   }
 }
 
+#' Whether a production table is a view
+#'
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @param table Fully qualified name, `"schema.table"`.
+#' @return `TRUE` when information_schema lists it as a VIEW, otherwise `FALSE` (also for a
+#'   materialized view or a table that does not exist).
+#' @noRd
 test_view_or_table <- function(ssh_session, table) {
 
   split <- strsplit(table, "\\.")[[1]]
@@ -838,6 +870,11 @@ test_view_or_table <- function(ssh_session, table) {
   return(is_view)
 }
 
+#' Restart every local identity column `id` after its highest value
+#'
+#' @param con Local DBI connection.
+#' @return `invisible(NULL)`; called for its effect on the identity sequences.
+#' @noRd
 postgres_restart_identities <- function(con) {
 
   # Alle Tabellen mit Identity-Spalte 'id' aus allen Schemas holen
@@ -877,6 +914,21 @@ postgres_restart_identities <- function(con) {
   invisible(NULL)
 }
 
+#' Write a downloaded table into the local database with its constraints
+#'
+#' Drops and recreates the table from the production metadata: identity column and primary key,
+#' foreign keys to tables of this run, NOT NULL, defaults, indexes, comments, check constraints and
+#' triggers. Then writes the rows in chunks and sets the identity sequence after the highest id.
+#'
+#' @param con Local DBI connection.
+#' @param schema,table_name Target schema and table.
+#' @param table_data_with_meta `list(data, metadata, ...)` from `load_postgres_table_via_ssh()`.
+#' @param available_tables Tables of this run, `"schema.table"`; a foreign key to any other table is
+#'   skipped.
+#' @param chunk_size Rows per insert batch.
+#' @param verbose `TRUE` reports each step.
+#' @return `NULL`; called for its effect on the local database. Stops when a batch fails to write.
+#' @noRd
 write_table_with_metadata <- function(con, schema, table_name, table_data_with_meta, available_tables,
                                       chunk_size = 10000, verbose = FALSE) {
 
@@ -995,7 +1047,11 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
 
         exists <- tryCatch({
           DBI::dbGetQuery(con, constraint_exists_query)
-        }, error = function(e) NULL)
+        }, error = function(e) {
+          warning(sprintf("FK %s: could not check whether it exists, adding it: %s",
+                          constraint_name, conditionMessage(e)), call. = FALSE)
+          NULL
+        })
 
         if (is.null(exists) || nrow(exists) == 0) {
           # Constraint anlegen
@@ -1359,6 +1415,18 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
   return(NULL)
 }
 
+#' The CREATE TABLE statement for a data frame
+#'
+#' @param con DBI connection, for quoting identifiers.
+#' @param df Data frame whose columns become the table's columns; its rows are not used.
+#' @param schema Schema, or `NULL` for none.
+#' @param table_name Table name.
+#' @param id_col Column created as `BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`, or `NULL`.
+#' @param generated_cols Generated columns (column_name, generation_expression), or `NULL`.
+#' @param data_types Column types from the production metadata; a column without one gets a type
+#'   from its R class.
+#' @return The SQL statement, a character string.
+#' @noRd
 generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, id_col = NULL,
                                             generated_cols = NULL, data_types = NULL) {
 
@@ -1445,6 +1513,11 @@ generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, 
   return(sql)
 }
 
+#' Classify a value as SQL keyword, function call, number, date or time, or string
+#'
+#' @param input_string One value as text.
+#' @return `list(type, needs_quotes)`.
+#' @noRd
 categorize_sql_string <- function(input_string) {
   # Define known SQL functions and keywords
   sql_functions <- c("CURRENT_TIMESTAMP", "NOW()", "COUNT", "SUM", "AVG", "MAX", "MIN")
@@ -1473,6 +1546,12 @@ categorize_sql_string <- function(input_string) {
   return(list(type = "String Literal", needs_quotes = TRUE))
 }
 
+#' The CREATE OR REPLACE VIEW statements of production views
+#'
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @param views Fully qualified view names, `"schema.view"`.
+#' @return A list of SQL statements; a view without a definition is left out.
+#' @noRd
 get_requested_views <- function(ssh_session, views) {
 
   view_definitions <- list()
@@ -1504,6 +1583,11 @@ get_requested_views <- function(ssh_session, views) {
 
 }
 
+#' All functions of the production database outside the system schemas
+#'
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @return A tibble with schema_name, function_name, return_type, arguments and function_code.
+#' @noRd
 get_all_functions <- function(ssh_session) {
 
   # Abfrage, um alle definierten Funktionen abzurufen
@@ -1528,6 +1612,12 @@ COPY (
   return(data_result)
 }
 
+#' Create views in the local database
+#'
+#' @param view_definitions CREATE OR REPLACE VIEW statements from `get_requested_views()`.
+#' @param con Local DBI connection.
+#' @return `NULL`; a view that fails is reported with `message()` and skipped.
+#' @noRd
 load_view_definitions_to_new_db <- function(view_definitions, con) {
   for (view_sql in view_definitions) {
 
@@ -1554,13 +1644,20 @@ load_view_definitions_to_new_db <- function(view_definitions, con) {
   }
 }
 
+#' Create production functions in the local database
+#'
+#' @param function_string The tibble from `get_all_functions()`.
+#' @param con Local DBI connection.
+#' @param verbose `TRUE` prints each function that fails and the number loaded.
+#' @return `NULL`; a function that fails to load is skipped.
+#' @noRd
 load_functions_to_new_db <- function(function_string, con, verbose = FALSE) {
 
   functions_df <- function_string
   loaded_count <- 0
   error_count <- 0
 
-  for (i in 1:nrow(functions_df)) {
+  for (i in seq_len(nrow(functions_df))) {
     # Hole die Funktionsdefinition
     function_name <- trimws(functions_df$function_name[i])
 
@@ -1661,6 +1758,12 @@ sync_schemas_to_local <- function(con, ssh_session, verbose = FALSE) {
   invisible(NULL)
 }
 
+#' Parse psql's unaligned output into a data frame
+#'
+#' @param text_output psql output with `|` between fields and the header on the first line.
+#' @return A data frame of character columns named after the header. A row with a different
+#'   number of fields is dropped; no header gives an empty data frame.
+#' @noRd
 parse_pg_meta <- function(text_output) {
   lines <- unlist(strsplit(text_output, "\n"))
   lines <- lines[!grepl("^\\(\\d+ rows?\\)", lines)]         # remove row count
@@ -1696,7 +1799,12 @@ parse_pg_meta <- function(text_output) {
   return(df)
 }
 
-# Function to execute a psql query over SSH and retrieve the result
+#' Run a COPY ... TO STDOUT query for functions on the production database
+#'
+#' @param query The SQL, passed to psql in a here-document.
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @return A tibble with schema_name, function_name, return_type, arguments and function_code.
+#' @noRd
 execute_functions_query <- function(query, ssh_session) {
   # Build the psql command; the connection comes from the pg service
   psql_command <- remote_psql(sprintf("<<'EOF'\n%s\nEOF", query))
@@ -1714,7 +1822,12 @@ execute_functions_query <- function(query, ssh_session) {
 }
 
 
-# Function to execute a psql query over SSH and retrieve the result
+#' Run a query on the production database and parse its result
+#'
+#' @param query The SQL; it is passed inside `-c "..."`, so it holds no double quote.
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @return The data frame from `parse_pg_meta()`.
+#' @noRd
 execute_psql_query <- function(query, ssh_session) {
   # Build the psql command; the connection comes from the pg service
   psql_command <- remote_psql(sprintf("-A -F '|' -P footer=off -c \"%s\"", query))
@@ -1729,7 +1842,14 @@ execute_psql_query <- function(query, ssh_session) {
   return(result)
 }
 
-# Function to retrieve all essential metadata from a table
+#' The metadata of a production table
+#'
+#' @param table Fully qualified table name, `"schema.table"`.
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @return A list of data frames: data_types, primary_keys, identity_keys, foreign_keys,
+#'   unique_constraints, not_null_columns, check_constraints, default_values, generated_columns,
+#'   indexes, table_comment, triggers and column_comments. `NULL`, with a message, when a query fails.
+#' @noRd
 get_table_metadata <- function(table, ssh_session) {
 
   split <- strsplit(table, "\\.")[[1]]
@@ -1975,6 +2095,11 @@ ORDER BY con.conname, k.ord;
   })
 }
 
+#' Parse column names and types from psql's aligned output
+#'
+#' @param raw_output_string psql output of a query for column name and data type.
+#' @return A data frame with column_name and data_type.
+#' @noRd
 parse_column_data_types <- function(raw_output_string) {
   # Split the string into lines
   lines <- unlist(strsplit(raw_output_string, "\n"))
@@ -2001,6 +2126,13 @@ parse_column_data_types <- function(raw_output_string) {
   return(parsed)
 }
 
+#' Convert text columns to the R types of their PostgreSQL types
+#'
+#' @param df Data frame with the columns as text, as read from psql's CSV.
+#' @param type_info Data frame with column_name, data_type and, when available, udt_name.
+#' @return df with each listed column converted; timestamps are read as UTC. A column of an
+#'   unknown type, or one that fails to convert, stays text.
+#' @noRd
 apply_column_types <- function(df, type_info) {
   for (i in seq_len(nrow(type_info))) {
 
@@ -2063,7 +2195,8 @@ apply_column_types <- function(df, type_info) {
           "%Y-%m-%d %H:%M:%S",
           "%Y-%m-%dT%H:%M:%S"
         )),
-        "date" = as.Date(raw_values),
+        # psql sends a date as "YYYY-MM-DD" text (an empty table gives an all-NA column): tz has no effect
+        "date" = as.Date(raw_values), # nolint: as_date_tz_linter.
         "time" = hms::as_hms(raw_values),
         "time without time zone" = hms::as_hms(raw_values),
         "timetz" = hms::as_hms(raw_values),
@@ -2356,13 +2489,12 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
         paste(batch, collapse = " UNION ALL ")
       ))
 
+      # A failed batch gives its error, which the branches below act on
       result <- tryCatch({
         ssh::ssh_exec_internal(ssh_session, combined_query)
-      }, error = function(e) {
-        NULL
-      })
+      }, error = function(e) e)
 
-      if (!is.null(result)) {
+      if (!inherits(result, "error")) {
         output <- rawToChar(result$stdout)
         lines <- strsplit(trimws(output), "\n")[[1]]
         lines <- lines[nchar(lines) > 0]
@@ -2392,7 +2524,7 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
       } else {
         # Einzelne Query fehlgeschlagen
         tbl_match <- regmatches(batch, regexpr("FROM [^ ]+", batch))
-        warning(sprintf("SSH-Query fehlgeschlagen (%s)", tbl_match))
+        warning(sprintf("SSH-Query fehlgeschlagen (%s): %s", tbl_match, conditionMessage(result)))
       }
     }
 
@@ -2496,7 +2628,11 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     local_has_updated_at <- tryCatch({
       local_cols <- DBI::dbListFields(local_con, DBI::Id(schema = schema, table = table_name))
       "updated_at" %in% local_cols
-    }, error = function(e) FALSE)
+    }, error = function(e) {
+      warning(sprintf("%s: its local columns could not be read, it is downloaded again: %s",
+                      table, conditionMessage(e)), call. = FALSE)
+      FALSE
+    })
 
     if (!local_has_updated_at) {
       return(list(
@@ -2516,7 +2652,11 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
           schema, table_name
         )
       )
-    }, error = function(e) NULL)
+    }, error = function(e) {
+      warning(sprintf("%s: its local updated_at and row count could not be read: %s",
+                      table, conditionMessage(e)), call. = FALSE)
+      NULL
+    })
 
     if (is.null(local_stats)) {
       return(list(

@@ -30,7 +30,7 @@ get_crm_positions <- function(headers, df) {
   all_results <- tibble::tibble()
 
   # Iterate over every row
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     person_id <- df$attachable_id[p]
 
     # Build URL
@@ -104,7 +104,7 @@ update_crm_position <- function(headers, df) {
   }
 
   # Iterate over every row
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     # Build position data list with defaults
     position_data <- list(
       position = list(
@@ -198,7 +198,7 @@ create_crm_position <- function(headers, df) {
   # Iterate over every row and collect responses
   all_responses <- tibble::tibble()
 
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     # Build position data list with defaults
     position_data <- list(
       position = list(

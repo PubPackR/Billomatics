@@ -48,7 +48,7 @@ custom_aggregate_data <- function(df,
         pivot_wider(names_from = Produkt, values_from = Umsatz) %>%
         rowwise() %>%
         # add column "Summe" to table
-        mutate(Summe = sum(c_across(1:length(unique(df$Produkt))), na.rm = TRUE))
+        mutate(Summe = sum(c_across(seq_along(unique(df$Produkt))), na.rm = TRUE))
     } else {
       # return data.frame without pivoting
       return(df)
@@ -71,7 +71,7 @@ custom_aggregate_data <- function(df,
         pivot_wider(names_from = Produkt, values_from = Anzahl) %>%
         rowwise() %>%
         # add column "Summe" to table
-        mutate(Summe = sum(c_across(1:length(unique(df$Produkt))), na.rm = TRUE))
+        mutate(Summe = sum(c_across(seq_along(unique(df$Produkt))), na.rm = TRUE))
     } else {
       # return data.frame without pivoting
       return(df)

@@ -104,45 +104,46 @@ mark_crm_task_finished <- function(headers, df) {
     # Build URL
     url <- paste0("https://api.centralstationcrm.net/api/tasks/", task_id)
 
-    # Execute PUT request
-    tryCatch({
+    # Execute PUT request; gives the task's result row
+    task_result <- tryCatch({
       response <- crm_PUT(url, headers, body_string, "raw")
 
       status_code <- httr::status_code(response)
 
       if (status_code %in% c(200, 204)) {
         # Success
-        results <- dplyr::bind_rows(results, tibble::tibble(
+        tibble::tibble(
           task_id = task_id,
           success = TRUE,
           status_code = status_code,
           error_message = NA_character_
-        ))
+        )
       } else {
         # API error
         error_content <- httr::content(response, "text", encoding = "UTF-8")
         warning(paste0("Failed to mark task ", task_id, " as finished. ",
                        "Status: ", status_code, ", Response: ", error_content))
 
-        results <- dplyr::bind_rows(results, tibble::tibble(
+        tibble::tibble(
           task_id = task_id,
           success = FALSE,
           status_code = status_code,
           error_message = error_content
-        ))
+        )
       }
 
     }, error = function(e) {
       # Network or other error
       warning(paste0("Error marking task ", task_id, " as finished: ", e$message))
 
-      results <<- dplyr::bind_rows(results, tibble::tibble(
+      tibble::tibble(
         task_id = task_id,
         success = FALSE,
         status_code = NA_integer_,
         error_message = e$message
-      ))
+      )
     })
+    results <- dplyr::bind_rows(results, task_result)
   }
 
   # Summary message
@@ -293,7 +294,9 @@ create_crm_task <- function(headers, df) {
       if (row$status_code %in% c(200L, 201L)) {
         # The task exists from here on, even if its ID cannot be read back
         row$success <- TRUE
-        task_id <- tryCatch(jsonlite::fromJSON(content)$task$id, error = function(e) NULL)
+        # A body that is not JSON leaves task_id NULL, which the lines below report
+        task_id <- tryCatch(jsonlite::fromJSON(content)$task$id,
+                            error = function(e) NULL) # nolint: silent_error_handler_linter.
         if (length(task_id) == 1) {
           row$task_id <- as.integer(task_id)
         } else {

@@ -31,7 +31,7 @@ get_crm_addresses <- function(headers, df) {
   all_results <- tibble::tibble()
 
   # Iterate over every row
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     attachable_id <- df$attachable_id[p]
     attachable_type <- df$attachable_type[p]
 
@@ -147,7 +147,7 @@ add_crm_addresses <- function(headers, df) {
   # Iterate over every row and collect responses
   all_responses <- tibble::tibble()
 
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     # Build address data
     addr_data <- list(
       addr = list(
@@ -236,7 +236,7 @@ remove_crm_addresses <- function(headers, df) {
   validate_positive_id(df, "address_id", "address_id")
 
   # Iterate over every row
-  for (r in 1:nrow(df)) {
+  for (r in seq_len(nrow(df))) {
     # Build URL
     url <- paste0(
       "https://api.centralstationcrm.net/api/",

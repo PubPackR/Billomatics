@@ -92,13 +92,13 @@ post_asana_comment <- function(task_gid, comment_text, api_token, logger) {
 
   tryCatch({
     # Make the API request using httr2
-    response <- request(url) %>%
-      req_method("POST") %>%
+    response <- request(url) |>
+      req_method("POST") |>
       req_headers(
         "Authorization" = paste("Bearer", api_token),
         "Content-Type" = "application/json"
-      ) %>%
-      req_body_json(body) %>%
+      ) |>
+      req_body_json(body) |>
       req_perform()
 
     # Check response status

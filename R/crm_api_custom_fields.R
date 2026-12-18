@@ -31,7 +31,7 @@ get_crm_custom_fields <- function(headers, df) {
   all_results <- tibble::tibble()
 
   # Iterate over every row
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     attachable_id <- df$attachable_id[p]
     attachable_type <- df$attachable_type[p]
 
@@ -147,7 +147,7 @@ add_crm_custom_fields <- function(headers, df) {
   # Iterate over every row and collect responses
   all_responses <- tibble::tibble()
 
-  for (a in 1:nrow(df)) {
+  for (a in seq_len(nrow(df))) {
 
     #generate body string with person_id and pool_name
     body_string <- paste0(
@@ -233,7 +233,7 @@ remove_crm_custom_fields <- function(headers, df) {
   validate_attachable_type(df)
   validate_custom_fields_id(df)
 
-  for (r in 1:nrow(df)) {
+  for (r in seq_len(nrow(df))) {
     url <- build_crm_delete_url(
       df$attachable_type[r],
       df$attachable_id[r],
@@ -294,7 +294,7 @@ update_crm_custom_fields <- function(headers, df) {
   validate_custom_fields_id(df)
   validate_value(df)
 
-  for (u in 1:nrow(df)) {
+  for (u in seq_len(nrow(df))) {
 
     # Generate body string for update
     body_string <- paste0(

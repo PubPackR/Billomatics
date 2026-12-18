@@ -40,7 +40,8 @@ billomat_get_xml <- function(call, wait_seconds = c(5, 30, 120), max_reset_wait 
     } else {
       status <- httr::status_code(response)
       body <- if (status < 400) {
-        tryCatch(xml2::read_xml(response$content), error = function(e) NULL)
+        # A body that is not XML is retried below and reported with its first 200 bytes
+        tryCatch(xml2::read_xml(response$content), error = function(e) NULL) # nolint: silent_error_handler_linter.
       } else {
         NULL
       }
@@ -139,7 +140,7 @@ fetch_header_httr2 <- function(content = c("articles",
                                billomatApiKey = billomatApiKey,
                                billomatID = billomatID) {
 
-  req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) |>
+  req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) %>%
     httr2::req_headers(`X-BillomatApiKey` = billomatApiKey) %>%
     httr2::req_url_path_append(content) %>%
     httr2::req_url_query(page = 1, per_page = 1)
@@ -298,7 +299,7 @@ fetch_all_entries <- function(billomatID, content, billomatApiKey, per_page = 10
 
   # get the header to see the max pages
 
-  req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) |>
+  req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) %>%
     httr2::req_headers(`X-BillomatApiKey` = keys$billomat[2]) %>%
     httr2::req_url_path_append(content)
   response <- req %>% httr2::req_perform()
@@ -320,16 +321,16 @@ fetch_all_entries <- function(billomatID, content, billomatApiKey, per_page = 10
 
   for (page in (1:max_page)) {
     print(paste0(page, " of ", max_page))
-    req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) |>
+    req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) %>%
       httr2::req_headers(`X-BillomatApiKey` = billomatApiKey,
-                         `Accept` = "xml") |>
-      httr2::req_url_path_append(content) |>
+                         `Accept` = "xml") %>%
+      httr2::req_url_path_append(content) %>%
       httr2::req_url_query(page = page, per_page = per_page) # Pagination params
 
 
     #  Perform the request and parse the response
-    resp <- req |>
-      httr2::req_perform() |>
+    resp <- req %>%
+      httr2::req_perform() %>%
       httr2::resp_body_xml()
 
     # Optionally inspect as a list
@@ -390,7 +391,7 @@ retrieve_and_store_db <- function(content,
   # now I have the whole result from the get call in one big list of lists
   # i now need to turn this list into a tibble but keep the
   # first I extract the xml body as a list
-  data_db <- purrr::map_df(1:length(data), ~ extract_xml(data, list_num = .), progress = TRUE, .id = "page")
+  data_db <- purrr::map_df(seq_along(data), ~ extract_xml(data, list_num = .), progress = TRUE, .id = "page")
   data_db$downloaded <- as.character(lubridate::as_datetime((lubridate::now())))
   # create a function to save the respective content
   content <- stringr::str_replace_all(pattern = c("-" = "_",
@@ -482,7 +483,8 @@ set_status_endpoint <- function(df,
         complete = list(
           template_id = structure(list(df$template_id[i]))
         )
-      ) %>% xml2::as_xml_document(.) %>%
+      ) %>%
+        xml2::as_xml_document(.) %>%
         # create a string from the xml
         paste0(.)
       # turn the list into an xml
@@ -526,7 +528,7 @@ set_status_endpoint <- function(df,
 #' @return the call returns a tibble
 #' @export
 create_contacts_tibble <- function(df_list) {
-  purrr::map(1:length(df_list), function(.) {
+  purrr::map(seq_along(df_list), function(.) {
 
     contact_data <- df_list[[.]]  # Safely access contact data
 
@@ -592,7 +594,7 @@ create_contacts_tibble <- function(df_list) {
 #' @export
 convert_list_to_tibble <- function(df_list) {
   ## take the list and get each individual entry
-  purrr::map(1:length(df_list), function(.x) {
+  purrr::map(seq_along(df_list), function(.x) {
     ## only get the entry
     one_list_entry <- df_list[[.x]]  # Safely access data
     ## get all the names in this entry
@@ -751,7 +753,7 @@ create_entries_for_page <- function(entry_as_xml) {
   # this function takes all entries on a page and creates one large table binding individual entries
   all_entries_this_page <-
     purrr::map_dfr(
-      1:length(entry_as_xml),
+      seq_along(entry_as_xml),
       ~ extract_single_entry_client_properties(entry_as_xml[.])
     )
   return(all_entries_this_page)
@@ -766,7 +768,7 @@ create_entries_for_page <- function(entry_as_xml) {
 #' @export
 create_entries_for_all_pages <- function(data) {
 
-  purrr::map_dfr(1:length(data), ~ create_entries_for_page(xml2::as_list(data[[.]]$body)[[1]]))
+  purrr::map_dfr(seq_along(data), ~ create_entries_for_page(xml2::as_list(data[[.]]$body)[[1]]))
 }
 
 
@@ -1052,7 +1054,8 @@ post_single_invoice <-
         reduction = structure(list(reduction)),
         note = structure(list(note))
       )
-    ) %>% xml2::as_xml_document(.) %>%
+    ) %>%
+      xml2::as_xml_document(.) %>%
       # create a string from the xml
       paste0(.)
     # turn the list into an xml
@@ -1108,7 +1111,7 @@ post_all_invoices <- function(confirmations2post,
                               billomatID,
                               billomatApiKey) {
   purrr::map_dfr(
-    1:nrow(confirmations2post),
+    seq_len(nrow(confirmations2post)),
     ~ post_single_invoice(
       billomatID = billomatID,
       billomatApiKey = billomatApiKey,
@@ -1172,7 +1175,8 @@ post_single_invoice_item <- function(df_items,
         df_items$reduction
       ))
     )
-  ) %>% xml2::as_xml_document(.) %>%
+  ) %>%
+    xml2::as_xml_document(.) %>%
     # create a string from the xml
     paste0(.)
   # turn the list into an xml
@@ -1247,7 +1251,7 @@ post_all_invoice_items <- function(df_items,
       )
 
     # iterate over all positions to create each individual invoice item
-    for (item in 1:length(invoice_items$position)) {
+    for (item in seq_along(invoice_items$position)) {
       # item = 1
       post_single_invoice_item(df = invoice_items[item, ],
                                billomatApiKey,

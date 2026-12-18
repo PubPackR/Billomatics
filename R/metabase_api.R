@@ -141,7 +141,9 @@ metabase_request <- function(method, path, api_key, base_url,
   route  <- paste0("/", paste(path, collapse = "/"))
 
   if (status %in% c(401L, 403L)) {
-    body_text <- tryCatch(httr2::resp_body_string(resp), error = function(e) NULL)
+    # Read only to quote it in the error below; a body that cannot be read is left out
+    body_text <- tryCatch(httr2::resp_body_string(resp),
+                          error = function(e) NULL) # nolint: silent_error_handler_linter.
     detail <- if (!is.null(body_text) && nzchar(body_text)) {
       paste0(" Antwort: ", substr(body_text, 1, 500))
     } else {
@@ -153,9 +155,10 @@ metabase_request <- function(method, path, api_key, base_url,
          "Metabase stammt.", detail, call. = FALSE)
   }
   if (status >= 400L) {
+    # Read only to quote it in the error below; a body that cannot be read is left out
     body_text <- tryCatch(
       httr2::resp_body_string(resp),
-      error = function(e) NULL
+      error = function(e) NULL # nolint: silent_error_handler_linter.
     )
     detail <- if (!is.null(body_text) && nzchar(body_text)) {
       paste0(" Antwort: ", substr(body_text, 1, 500))
