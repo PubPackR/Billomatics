@@ -63,8 +63,10 @@ extract_note <- function(df, field) {
           `in [\n]` = "",
           `–` = "-",
           ` – ` = "-",
-          `Versanddatum im Zeitraum: KW 20.*KW 23 \\(SoSe 2025\\)` = "Versanddatum im Zeitraum: 12.05.2025 - 08.06.2025",
-          `Versanddatum im Zeitraum: KW 44.*KW 47 \\(WiSe 2025\\)` = "Versanddatum im Zeitraum: 27.10.2025 - 23.11.2025",
+          `Versanddatum im Zeitraum: KW 20.*KW 23 \\(SoSe 2025\\)` =
+            "Versanddatum im Zeitraum: 12.05.2025 - 08.06.2025",
+          `Versanddatum im Zeitraum: KW 44.*KW 47 \\(WiSe 2025\\)` =
+            "Versanddatum im Zeitraum: 27.10.2025 - 23.11.2025",
           `Geplantes Datum: 27.01.2025` = "Leistungsdatum: 27.01.2025",
           `Geplantes Datum der Erstellung: 27.01.2025` = "Leistungsdatum: 27.01.2025",
           `Produktbeschreibung` = "Produktbeschreibung"
@@ -225,7 +227,12 @@ read_KeysFromDescription <- function(df, sep = sep) {
       text = str_remove_all(
         text,
         pattern = c(
-          "\\(|\\)|nach erneuter Absprache|einmalig bis zum|&nbsp|-28.02.2023und01.03.2023|;|-30.06.2023und01.08.2023|- 02.07.2022\\/\\/01.09.2022|-24.06.2022\\(2\\)01.11.2022|-02.07.2022//01.09.2022|nachAbsprache|geplant|EmployerBranding|Stellenanzeigen|1\\.Kampagne|28.02.2023und01.03.2023-|-01.05.2023,01.11.2022|14.11.2023,01.11.2022-"
+          paste0(
+            "\\(|\\)|nach erneuter Absprache|einmalig bis zum|&nbsp|-28.02.2023und01.03.2023|;|",
+            "-30.06.2023und01.08.2023|- 02.07.2022\\/\\/01.09.2022|-24.06.2022\\(2\\)01.11.2022|",
+            "-02.07.2022//01.09.2022|nachAbsprache|geplant|EmployerBranding|Stellenanzeigen|1\\.Kampagne|",
+            "28.02.2023und01.03.2023-|-01.05.2023,01.11.2022|14.11.2023,01.11.2022-"
+          )
         )
       ),
       text = str_replace_all(text, replace_string),
@@ -317,7 +324,12 @@ get_laufzeiten_information <- function(df) {
       text = str_remove_all(
         text,
         pattern = c(
-          " \\(nach erneuter Absprache\\)|&nbsp|-28.02.2023und01.03.2023|-30.06.2023und01.08.2023|- 02.07.2022\\/\\/01.09.2022|-24.06.2022\\(2\\)01.11.2022|-02.07.2022//01.09.2022|nachAbsprache|geplant|EmployerBranding|Stellenanzeigen|1\\.Kampagne|28.02.2023und01.03.2023-|-01.05.2023\\(\\),01.11.2022|14.11.2023\\(\\),01.11.2022-|\\(\\)|;"
+          paste0(
+            " \\(nach erneuter Absprache\\)|&nbsp|-28.02.2023und01.03.2023|-30.06.2023und01.08.2023|",
+            "- 02.07.2022\\/\\/01.09.2022|-24.06.2022\\(2\\)01.11.2022|-02.07.2022//01.09.2022|nachAbsprache|",
+            "geplant|EmployerBranding|Stellenanzeigen|1\\.Kampagne|28.02.2023und01.03.2023-|",
+            "-01.05.2023\\(\\),01.11.2022|14.11.2023\\(\\),01.11.2022-|\\(\\)|;"
+          )
         )
       ),
       text = na_if(text, "")

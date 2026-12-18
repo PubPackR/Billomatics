@@ -86,7 +86,8 @@ create_document_level_fields <- function(df_positions,
         # checking if it is a gutschrift, which would be Korrekturrechnung
         Auftragsart_order_type = if_else(is.na(invoice_id), "ZLRA", "ZGRA"),
         Referenz = document_id, ## Here we use the document id of the invoice in billomat - this is unique
-        Kundenreferenz = reference_customer, # as this can also the number of a previous bill I have to adjust this before creating the fields
+        # as this can also the number of a previous bill I have to adjust this before creating the fields
+        Kundenreferenz = reference_customer,
         Zuordnung_18__assignment = confirmation_number
       )
   } else {
@@ -98,7 +99,8 @@ create_document_level_fields <- function(df_positions,
         ),
         # checking if it is a gutschrift, which would be Korrekturrechnung
         Auftragsart_order_type =  "ZLRA",
-        Referenz =  format(Sys.time(), "%y%m%d%H%M"), ## here we use the timestamp as document_id of confirmations can be entered multiple times
+        ## here we use the timestamp as document_id of confirmations can be entered multiple times
+        Referenz =  format(Sys.time(), "%y%m%d%H%M"),
         Kundenreferenz = confirmation_number,
         Zuordnung_18__assignment = confirmation_number
       )

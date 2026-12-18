@@ -246,7 +246,8 @@ retrieveData <- function(content,
 #' @param logger a log4r logger object for logging validation results
 #' @return the call returns a list with all pages and logs whether the expected row count matches the actual count
 #' @export
-retrieveData_withCheck <- function(content, per_page, billomatApiKey = billomatApiKey, billomatID = billomatID, logger = NULL) {
+retrieveData_withCheck <- function(content, per_page, billomatApiKey = billomatApiKey, billomatID = billomatID,
+                                   logger = NULL) {
   page_result1 <-
     curl_fetch_header(
       page = 1,

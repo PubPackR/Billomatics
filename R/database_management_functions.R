@@ -154,7 +154,8 @@ postgres_add_column <- function(con, schema, table, column_name, column_type) {
   # Try to execute the query
   tryCatch({
     DBI::dbExecute(con, query)
-    message(sprintf("Column '%s' of type '%s' has been successfully added to '%s.%s'.", column_name, column_type, schema, table))
+    message(sprintf("Column '%s' of type '%s' has been successfully added to '%s.%s'.",
+                    column_name, column_type, schema, table))
     return(TRUE)  # Return TRUE on success
   }, error = function(e) {
     message("Error adding column: ", e$message)
@@ -224,7 +225,8 @@ postgres_change_column_type <- function(con, schema, table, column_name, new_col
   # Try to execute the query
   tryCatch({
     DBI::dbExecute(con, query)
-    message(sprintf("Column '%s' in table '%s.%s' has been successfully changed to type '%s'.", column_name, schema, table, new_column_type))
+    message(sprintf("Column '%s' in table '%s.%s' has been successfully changed to type '%s'.",
+                    column_name, schema, table, new_column_type))
     return(TRUE)  # Return TRUE on success
   }, error = function(e) {
     message("Error changing column type: ", e$message)

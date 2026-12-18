@@ -283,10 +283,14 @@ msgraph_sharepoint_bootstrap <- function(auth, auth_code,
   }
 
   now_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-  msgraph_sp_store_write(auth$store_path, auth$store_key, list(
-                                                               refresh_token = parsed$refresh_token,
-                                                               obtained_at = now_utc, last_refreshed_at = now_utc,
-                                                               tenant_id = auth$tenant_id, client_id = auth$client_id, scopes = scopes))
+  msgraph_sp_store_write(
+    auth$store_path, auth$store_key,
+    list(
+      refresh_token = parsed$refresh_token,
+      obtained_at = now_utc, last_refreshed_at = now_utc,
+      tenant_id = auth$tenant_id, client_id = auth$client_id, scopes = scopes
+    )
+  )
 
   probe <- httr::GET("https://graph.microsoft.com/v1.0/me",
                      httr::add_headers(Authorization = paste("Bearer", parsed$access_token)))

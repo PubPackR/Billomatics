@@ -72,7 +72,8 @@ add_contact_details <- function(headers, df) {
 
     # execute post request with predefined header and body
     response <- crm_POST(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[p], "/", df$attachable_id[p], "/contact_details"),
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[p], "/", df$attachable_id[p],
+             "/contact_details"),
       headers,
       body_string,
       "raw"

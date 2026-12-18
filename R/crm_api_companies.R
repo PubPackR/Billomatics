@@ -23,7 +23,8 @@
 #' @return the tibble which contains all information, this can be stored in a single vector or lists
 
 #' @export
-get_central_station_companies <- function(api_key, company_id = NULL, positions = TRUE, pages = 2000, includes = c("custom_fields", "addrs", "tels", "emails")) {
+get_central_station_companies <- function(api_key, company_id = NULL, positions = TRUE, pages = 2000,
+                                          includes = c("custom_fields", "addrs", "tels", "emails")) {
   # if no page number is set then a maximum of 2000 pages will be downloaded
   # the export stops, when not more data is available
   # if pages is set to a specific number, then this number of pages will maximum be downloaded

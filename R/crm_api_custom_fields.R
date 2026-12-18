@@ -163,7 +163,8 @@ add_crm_custom_fields <- function(headers, df) {
 
     # execute post request with predefined header and body
     response <- crm_POST(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[a], "/", df$attachable_id[a], "/custom_fields"),
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[a], "/", df$attachable_id[a],
+             "/custom_fields"),
       headers,
       body_string,
       "raw"
@@ -306,7 +307,8 @@ update_crm_custom_fields <- function(headers, df) {
 
     # Execute PUT request with predefined header and body
     response <- crm_PUT(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[u], "/", df$attachable_id[u], "/custom_fields/", df$custom_fields_id[u]),
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[u], "/", df$attachable_id[u],
+             "/custom_fields/", df$custom_fields_id[u]),
       headers,
       body_string,
       "raw"

@@ -135,7 +135,8 @@ get_responsible_person <- function(persons, employees, o_tag_responsible) {
     mutate(created_at = as_datetime(created_at, tz = "Europe/Berlin")) %>%
     unnest(tags, names_sep = "_") %>%
     select(id, tags_name) %>%
-    filter(grepl("^W ", tags_name) & !grepl("Termin", tags_name) | grepl("^U ", tags_name) | grepl("^O ", tags_name)) %>%
+    filter(grepl("^W ", tags_name) & !grepl("Termin", tags_name) | grepl("^U ", tags_name) |
+             grepl("^O ", tags_name)) %>%
     mutate(w_tag = ifelse(grepl("^W", tags_name), sub("W ", "", tags_name), NA)) %>%
     mutate(u_tag = ifelse(grepl("^U", tags_name), tags_name, NA)) %>%
     mutate(o_tag = ifelse(grepl("^O", tags_name), tags_name, NA)) %>%

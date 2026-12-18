@@ -115,7 +115,8 @@ report_sanity_check <- function(
         .log("info", paste0("Asana ticket was closed (GID: ", existing_gid, ") — creating new ticket"))
       }
     } else {
-      .log("warn", paste0("Could not retrieve Asana ticket (GID: ", existing_gid, ") — creating new ticket as fallback"))
+      .log("warn", paste0("Could not retrieve Asana ticket (GID: ", existing_gid,
+                          ") — creating new ticket as fallback"))
     }
   }
 

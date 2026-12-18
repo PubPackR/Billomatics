@@ -21,14 +21,16 @@ aggregate_export_jp5 <- function(tmp_folder = "../../base-data/PMI/export/tmp/",
 
   # I want to get all unique names and then get the start
   aggregate_files <- function(tmp_folder, name_starts_with = "") {
-    Billomatics::read_most_recent_data(location = tmp_folder, filetype = "xlsx", name_starts_with = name_starts_with) %>%
+    Billomatics::read_most_recent_data(location = tmp_folder, filetype = "xlsx",
+                                       name_starts_with = name_starts_with) %>%
       dplyr::mutate(dplyr::across(starts_with("Kopftext"), as.character),
                     dplyr::across(dplyr::starts_with("Positionstext"), as.character),
                     dplyr::across(dplyr::starts_with("Sachkonto_GL_account"), as.character),
                     dplyr::across(dplyr::starts_with("Kundenauftrag_sales_order"), as.character),
                     dplyr::across(dplyr::starts_with("Kostenstelle_customer_cost_center"), as.character),
                     dplyr::across(dplyr::starts_with("PSPElement_Kunde"), as.character),
-                    dplyr::across(dplyr::starts_with("Steuerklassi_fikation_Kunde_tax_classification_customer"), as.character),
+                    dplyr::across(dplyr::starts_with("Steuerklassi_fikation_Kunde_tax_classification_customer"),
+                                  as.character),
                     dplyr::across(dplyr::contains("Vertrag"), as.character),
                     dplyr::across(everything(), as.character),
 

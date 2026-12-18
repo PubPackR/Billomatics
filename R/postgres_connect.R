@@ -122,7 +122,11 @@ postgres_connect <- function(postgres_keys = NULL,
           stop("Bitte entweder eine bestehende Connection übergeben oder das Passwort für die lokale DB angeben.")
         }
       }
-      result <- connect_with_retry(postgres_keys = postgres_keys, local_pw = local_pw, local_host = local_host, local_port = local_port, local_user = local_user, local_dbname = local_dbname, ssl_cert_path = ssl_cert_path, force_interactive = force_interactive)
+      result <- connect_with_retry(postgres_keys = postgres_keys, local_pw = local_pw,
+                                   local_host = local_host, local_port = local_port,
+                                   local_user = local_user, local_dbname = local_dbname,
+                                   ssl_cert_path = ssl_cert_path,
+                                   force_interactive = force_interactive)
 
       con <- result$connection
       local_pw <- result$local_pw  # optional: updated password
@@ -346,7 +350,8 @@ recursive_search <- function(x) {
 #' con <- result$connection
 #' local_pw <- result$local_pw
 #' }
-connect_with_retry <- function(postgres_keys, local_pw, local_host, local_port, local_user, local_dbname, ssl_cert_path, force_interactive = NULL) {
+connect_with_retry <- function(postgres_keys, local_pw, local_host, local_port, local_user,
+                               local_dbname, ssl_cert_path, force_interactive = NULL) {
   tryCatch({
     # Erster Verbindungsversuch
     con <- postgres_connect_intern_function(
@@ -465,7 +470,13 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
     } else {
       # Letzter Versuch fehlgeschlagen - Fehler werfen
       error_msg <- sprintf(
-        "Fehler beim Aufbau der SSH-Verbindung nach %d Versuchen: %s\n\nMögliche Lösungen:\n- Überprüfe deine Netzwerkverbindung\n- Stelle sicher, dass du mit dem VPN verbunden bist (falls erforderlich)\n- Überprüfe, ob der SSH-Server erreichbar ist\n- Versuche es später erneut",
+        paste0(
+          "Fehler beim Aufbau der SSH-Verbindung nach %d Versuchen: %s\n\nMögliche Lösungen:\n",
+          "- Überprüfe deine Netzwerkverbindung\n",
+          "- Stelle sicher, dass du mit dem VPN verbunden bist (falls erforderlich)\n",
+          "- Überprüfe, ob der SSH-Server erreichbar ist\n",
+          "- Versuche es später erneut"
+        ),
         max_retries,
         result$error$message
       )
@@ -540,7 +551,9 @@ postgres_pull_production_tables <- function(table = NULL,
 
   } else {
 
-    tables_data <- load_postgres_table_via_ssh(table, ssh_session, ssh_key_path = ssh_key_path, preset_ssh_key = ssh_session[[2]], chunk_size = chunk_size, verbose = verbose)
+    tables_data <- load_postgres_table_via_ssh(table, ssh_session, ssh_key_path = ssh_key_path,
+                                               preset_ssh_key = ssh_session[[2]],
+                                               chunk_size = chunk_size, verbose = verbose)
     ssh_session <- tables_data$ssh_session
     if (is.null(tables_data)) {
       return(ssh_session[[2]])
@@ -562,7 +575,9 @@ postgres_pull_production_tables <- function(table = NULL,
       message(sprintf("📤 Schreibe Tabelle %s nach PostgreSQL (%s.%s)", table, schema, table_name))
     }
 
-    write_table_with_metadata(con = local_con, schema = schema, table_name = table_name, table_data_with_meta = tables_data, available_tables = available_tables, chunk_size = chunk_size, verbose = verbose)
+    write_table_with_metadata(con = local_con, schema = schema, table_name = table_name,
+                              table_data_with_meta = tables_data, available_tables = available_tables,
+                              chunk_size = chunk_size, verbose = verbose)
     # Identity-Sequenz wird bereits in write_table_with_metadata gesetzt
     # postgres_restart_identities(con = local_con) ist nicht mehr nötig
 
@@ -614,7 +629,9 @@ remote_psql <- function(psql_args) {
   paste('psql "service=studyflix"', psql_args)
 }
 
-load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_key_path, preset_ssh_key = preset_ssh_key, chunk_size = 10000, verbose = FALSE) {
+load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_key_path,
+                                        preset_ssh_key = preset_ssh_key, chunk_size = 10000,
+                                        verbose = FALSE) {
   if (!verbose) {
     # Im non-verbose Modus: nur Tabellenname anzeigen
     message(sprintf("📥 %s", table))
@@ -681,7 +698,8 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
   num_chunks <- min(max_chunks, ceiling(total_rows / chunk_size))
   adjusted_chunk_size <- ceiling(total_rows / num_chunks)
   if (verbose) {
-    message(sprintf("📊 Tabelle enthält %d Zeilen - lade in %d Chunks (Chunk-Größe: %d)...", total_rows, num_chunks, adjusted_chunk_size))
+    message(sprintf("📊 Tabelle enthält %d Zeilen - lade in %d Chunks (Chunk-Größe: %d)...",
+                    total_rows, num_chunks, adjusted_chunk_size))
   }
 
   all_chunks <- list()
@@ -704,7 +722,10 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     # Wichtig: ORDER BY Primary Key um sicherzustellen, dass LIMIT/OFFSET konsistent ist
     # NULL wird als \N exportiert (PostgreSQL Standard für CSV NULL)
     cmd <- remote_psql(sprintf(
-      '-c \"\\\\copy (SELECT * FROM %s ORDER BY %s LIMIT %d OFFSET %d) TO STDOUT WITH (FORMAT CSV, HEADER true)\" 2>&1; echo \"EXIT_STATUS:$?\"',
+      paste0(
+        '-c \"\\\\copy (SELECT * FROM %s ORDER BY %s LIMIT %d OFFSET %d) ',
+        'TO STDOUT WITH (FORMAT CSV, HEADER true)\" 2>&1; echo \"EXIT_STATUS:$?\"'
+      ),
       table, order_column, adjusted_chunk_size, offset
     ))
 
@@ -828,7 +849,8 @@ postgres_restart_identities <- function(con) {
     schema <- tables$table_schema[i]
     table <- tables$table_name[i]
 
-    max_id_qry <- sprintf("SELECT MAX(id) FROM %s.%s", DBI::dbQuoteIdentifier(con, schema), DBI::dbQuoteIdentifier(con, table))
+    max_id_qry <- sprintf("SELECT MAX(id) FROM %s.%s", DBI::dbQuoteIdentifier(con, schema),
+                          DBI::dbQuoteIdentifier(con, table))
     max_id <- DBI::dbGetQuery(con, max_id_qry)[[1]]
 
     if (is.na(max_id)) max_id <- 0
@@ -845,7 +867,8 @@ postgres_restart_identities <- function(con) {
   invisible(NULL)
 }
 
-write_table_with_metadata <- function(con, schema, table_name, table_data_with_meta, available_tables, chunk_size = 10000, verbose = FALSE) {
+write_table_with_metadata <- function(con, schema, table_name, table_data_with_meta, available_tables,
+                                      chunk_size = 10000, verbose = FALSE) {
 
   DBI::dbExecute(con, "SET client_min_messages TO WARNING;")
   drop_table_query <- sprintf("DROP TABLE IF EXISTS %s.%s CASCADE;", schema, table_name)
@@ -862,7 +885,10 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     col_name <- NULL
   }
 
-  sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0, ], schema = schema, table_name = table_name, id_col = col_name, generated_cols = meta$generated_columns, data_types = meta$data_types)
+  sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0, ], schema = schema,
+                                         table_name = table_name, id_col = col_name,
+                                         generated_cols = meta$generated_columns,
+                                         data_types = meta$data_types)
   DBI::dbExecute(con, sql)
 
   # Collect metadata
@@ -967,7 +993,9 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
           ALTER TABLE {DBI::dbQuoteIdentifier(con, schema)}.{DBI::dbQuoteIdentifier(con, table_name)}
             ADD CONSTRAINT {DBI::dbQuoteIdentifier(con, constraint_name)}
             FOREIGN KEY ({DBI::dbQuoteIdentifier(con, fk$constraint_column)})
-            REFERENCES {DBI::dbQuoteIdentifier(con, fk$referenced_schema)}.{DBI::dbQuoteIdentifier(con, fk$referenced_table)} ({DBI::dbQuoteIdentifier(con, fk$referenced_column)})
+            REFERENCES {DBI::dbQuoteIdentifier(con, fk$referenced_schema)}.{
+              DBI::dbQuoteIdentifier(con, fk$referenced_table)
+            } ({DBI::dbQuoteIdentifier(con, fk$referenced_column)})
             {if (fk$update_rule != 'NO ACTION') glue::glue('ON UPDATE {fk$update_rule}') else ''}
             {if (fk$delete_rule != 'NO ACTION') glue::glue('ON DELETE {fk$delete_rule}') else ''};
         ")
@@ -989,7 +1017,9 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
         }
       } else {
         if (verbose) {
-          message(glue::glue("⚠ Foreign key skipped: {table_name} → {ref_table}. Load {ref_table} before {table_name}."))
+          message(glue::glue(
+            "⚠ Foreign key skipped: {table_name} → {ref_table}. Load {ref_table} before {table_name}."
+          ))
         }
       }
     }
@@ -1214,7 +1244,8 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
   if (!is.null(meta$generated_columns) && nrow(meta$generated_columns) > 0) {
     gen_col_names <- meta$generated_columns$column_name
     # Entferne alle GENERATED COLUMNS aus dem DataFrame
-    table_data_with_meta$data <- table_data_with_meta$data[, !names(table_data_with_meta$data) %in% gen_col_names, drop = FALSE]
+    table_data_with_meta$data <-
+      table_data_with_meta$data[, !names(table_data_with_meta$data) %in% gen_col_names, drop = FALSE]
     if (verbose) {
       message(sprintf("  🔧 %d GENERATED COLUMNS entfernt (werden automatisch berechnet)", length(gen_col_names)))
     }
@@ -1318,7 +1349,8 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
   return(NULL)
 }
 
-generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, id_col = NULL, generated_cols = NULL, data_types = NULL) {
+generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, id_col = NULL,
+                                            generated_cols = NULL, data_types = NULL) {
 
   full_table_name <- if (!is.null(schema)) {
     paste0(DBI::dbQuoteIdentifier(con, schema), ".", DBI::dbQuoteIdentifier(con, table_name))
@@ -1501,7 +1533,9 @@ load_view_definitions_to_new_db <- function(view_definitions, con) {
       if (grepl("relation \"([^\"]+)\" does not exist", e$message, ignore.case = TRUE)) {
         fehlende_tabelle <- sub(".*relation \"([^\"]+)\" does not exist.*", "\\1", e$message, ignore.case = TRUE)
         message(sprintf("❌ Fehler beim Erstellen der View '%s':", view_name))
-        message(sprintf("   Die Tabelle '%s' fehlt in der lokalen DB. Bitte stelle sicher, dass diese Tabelle zuerst mit heruntergeladen und geladen wird.", fehlende_tabelle))
+        message(sprintf(paste0("   Die Tabelle '%s' fehlt in der lokalen DB. Bitte stelle sicher, ",
+                               "dass diese Tabelle zuerst mit heruntergeladen und geladen wird."),
+                        fehlende_tabelle))
       } else {
         message(sprintf("❌ Fehler beim Erstellen der View '%s':", view_name))
         message(e$message)
@@ -1577,7 +1611,10 @@ sync_schemas_to_local <- function(con, ssh_session, verbose = FALSE) {
   # From pg_namespace, not information_schema.schemata: the read-only sync role
   # sees only the schemas it holds USAGE on there, and functions defined in any
   # other schema would then fail to load for want of their schema.
-  schema_query <- "SELECT nspname AS schema_name FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg_%' ORDER BY nspname;"
+  schema_query <- paste0(
+    "SELECT nspname AS schema_name FROM pg_catalog.pg_namespace ",
+    "WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg_%' ORDER BY nspname;"
+  )
 
   schemas_df <- tryCatch({
     execute_psql_query(schema_query, ssh_session)
@@ -1840,7 +1877,11 @@ ORDER BY con.conname, k.ord;
 
     # Generated Columns separat holen (mit CSV wegen mehrzeiligen Expressions)
     gen_col_cmd <- remote_psql(sprintf(
-      '-c \"\\\\copy (SELECT column_name, generation_expression FROM information_schema.columns WHERE table_name = \'%s\' AND table_schema = \'%s\' AND is_generated = \'ALWAYS\') TO STDOUT WITH CSV HEADER\"',
+      paste0(
+        '-c \"\\\\copy (SELECT column_name, generation_expression FROM information_schema.columns ',
+        "WHERE table_name = '%s' AND table_schema = '%s' AND is_generated = 'ALWAYS') ",
+        'TO STDOUT WITH CSV HEADER\"'
+      ),
       table_name, schema
     ))
     result <- ssh::ssh_exec_internal(ssh_session, gen_col_cmd)
@@ -2354,7 +2395,10 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     schema <- split[1]
     table_name <- split[2]
     sprintf(
-      "SELECT '%s' as full_table, table_type FROM information_schema.tables WHERE table_schema = '%s' AND table_name = '%s'",
+      paste0(
+        "SELECT '%s' as full_table, table_type FROM information_schema.tables ",
+        "WHERE table_schema = '%s' AND table_name = '%s'"
+      ),
       table, schema, table_name
     )
   })
@@ -2381,7 +2425,10 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     mv_checks <- sapply(tables_not_in_info_schema, function(table) {
       split <- strsplit(table, "\\.")[[1]]
       sprintf(
-        "SELECT '%s' as full_table, c.relkind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid WHERE c.relname = '%s' AND n.nspname = '%s'",
+        paste0(
+          "SELECT '%s' as full_table, c.relkind FROM pg_catalog.pg_class c ",
+          "JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid WHERE c.relname = '%s' AND n.nspname = '%s'"
+        ),
         table, split[2], split[1]
       )
     })
@@ -2509,7 +2556,10 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     schema <- split[1]
     table_name <- split[2]
     sprintf(
-      "SELECT '%s' as full_table, column_name FROM information_schema.columns WHERE table_schema = '%s' AND table_name = '%s' AND column_name = 'updated_at'",
+      paste0(
+        "SELECT '%s' as full_table, column_name FROM information_schema.columns ",
+        "WHERE table_schema = '%s' AND table_name = '%s' AND column_name = 'updated_at'"
+      ),
       table, schema, table_name
     )
   })
@@ -2545,7 +2595,10 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
   # Query 2: Hole Stats für alle verbleibenden Tabellen (kombiniert)
   stats_queries <- sapply(tables_to_compare, function(table) {
     sprintf(
-      "SELECT '%s' as full_table, COALESCE(MAX(updated_at), '1970-01-01'::timestamp)::text as max_updated, COUNT(*)::text as row_count FROM %s",
+      paste0(
+        "SELECT '%s' as full_table, COALESCE(MAX(updated_at), '1970-01-01'::timestamp)::text as max_updated, ",
+        "COUNT(*)::text as row_count FROM %s"
+      ),
       table, table
     )
   })

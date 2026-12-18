@@ -218,7 +218,8 @@ get_db_2_wide_df <- function(db_table_name,
 
   # read the db that is going to be turned into the df
   df <-
-    get_tables_billomat(db_table_name = db_table_name, billomatDB = billomatDB, encryption_key_db = encryption_key_db) %>%
+    get_tables_billomat(db_table_name = db_table_name, billomatDB = billomatDB,
+                        encryption_key_db = encryption_key_db) %>%
     # keep only the rows which have a relevant key
     # dplyr::filter(name %in% get(column_names)) %>%
     # group_by(ids, page, name) %>%

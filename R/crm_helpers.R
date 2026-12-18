@@ -137,7 +137,8 @@ validate_custom_fields_id <- function(df) {
 
   if (nrow(invalid_ids) > 0) {
     stop(paste0("❌ custom_fields_id must be a positive number. ",
-                "Found invalid IDs at rows: ", paste(which(is.na(df$custom_fields_id) | df$custom_fields_id <= 0), collapse = ", ")))
+                "Found invalid IDs at rows: ",
+                paste(which(is.na(df$custom_fields_id) | df$custom_fields_id <= 0), collapse = ", ")))
   }
 }
 
@@ -150,7 +151,8 @@ validate_field_name <- function(df) {
 
   if (nrow(invalid_field_names) > 0) {
     stop(paste0("❌ field_name (tag name) must not be empty or NA. ",
-                "Found invalid values at rows: ", paste(which(is.na(df$field_name) | trimws(as.character(df$field_name)) == ""), collapse = ", ")))
+                "Found invalid values at rows: ",
+                paste(which(is.na(df$field_name) | trimws(as.character(df$field_name)) == ""), collapse = ", ")))
   }
 }
 
@@ -163,7 +165,8 @@ validate_value <- function(df) {
 
   if (nrow(invalid_values) > 0) {
     stop(paste0("❌ value must not be empty or NA. ",
-                "Found invalid values at rows: ", paste(which(is.na(df$value) | trimws(as.character(df$value)) == ""), collapse = ", ")))
+                "Found invalid values at rows: ",
+                paste(which(is.na(df$value) | trimws(as.character(df$value)) == ""), collapse = ", ")))
   }
 }
 
@@ -190,7 +193,8 @@ validate_atype <- function(df) {
 
   if (nrow(invalid_atypes) > 0) {
     stop(paste0("❌ atype (contact detail type) must not be empty or NA. ",
-                "Found invalid values at rows: ", paste(which(is.na(df$atype) | trimws(as.character(df$atype)) == ""), collapse = ", ")))
+                "Found invalid values at rows: ",
+                paste(which(is.na(df$atype) | trimws(as.character(df$atype)) == ""), collapse = ", ")))
   }
 }
 
@@ -529,7 +533,8 @@ validate_positive_id <- function(df, id_column_name, id_label = NULL) {
 
   if (nrow(invalid_ids) > 0) {
     stop(paste0("❌ ", id_label, " must be a positive number. ",
-                "Found invalid IDs at rows: ", paste(which(is.na(df[[id_column_name]]) | df[[id_column_name]] <= 0), collapse = ", ")))
+                "Found invalid IDs at rows: ",
+                paste(which(is.na(df[[id_column_name]]) | df[[id_column_name]] <= 0), collapse = ", ")))
   }
 }
 

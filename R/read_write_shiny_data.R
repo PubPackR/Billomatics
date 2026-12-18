@@ -121,7 +121,8 @@ write_data_to_console <- function(df) {
   })
 
   # Verwende dput, um die Struktur auszugeben
-  out <- paste0(capture.output(dput(df, control = c("keepNA", "keepInteger", "niceNames", "showAttributes"))), collapse = "\n")
+  out <- paste0(capture.output(dput(df, control = c("keepNA", "keepInteger", "niceNames", "showAttributes"))),
+                collapse = "\n")
   out <- gsub(", ([^ ]+ =)", ",\n\\1", out)
   cat(out)
 
