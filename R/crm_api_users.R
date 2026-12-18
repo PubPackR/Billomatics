@@ -47,7 +47,7 @@ get_crm_users <- function(api_key, active_only = FALSE) {
 
       # Check response status
       if (httr::status_code(response) != 200) {
-        warning(paste0("⚠️ Failed to fetch users - Status: ", httr::status_code(response)))
+        warning(paste0("\u26a0\ufe0f Failed to fetch users - Status: ", httr::status_code(response)))
         break
       }
 
@@ -110,7 +110,7 @@ get_crm_users <- function(api_key, active_only = FALSE) {
 
     # Check response status
     if (httr::status_code(response) != 200) {
-      warning(paste0("⚠️ Failed to fetch users - Status: ", httr::status_code(response)))
+      warning(paste0("\u26a0\ufe0f Failed to fetch users - Status: ", httr::status_code(response)))
       break
     }
 
@@ -167,7 +167,7 @@ get_crm_users <- function(api_key, active_only = FALSE) {
 
     # Check response status
     if (httr::status_code(response) != 200) {
-      warning(paste0("⚠️ Failed to fetch active users - Status: ", httr::status_code(response)))
+      warning(paste0("\u26a0\ufe0f Failed to fetch active users - Status: ", httr::status_code(response)))
       break
     }
 

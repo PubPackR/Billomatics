@@ -13,21 +13,21 @@ compress_column <- function(column) {
 
   # Replace accented characters with unaccented equivalents
   column <- column %>%
-    stringr::str_replace_all("[ä]", "ae") %>%
-    stringr::str_replace_all("[ö]", "oe") %>%
-    stringr::str_replace_all("[ü]", "ue") %>%
-    stringr::str_replace_all("[Ä]", "ae") %>%
-    stringr::str_replace_all("[Ö]", "oe") %>%
-    stringr::str_replace_all("[Ü]", "ue") %>%
-    stringr::str_replace_all("á|à|â|ã|å|ā|ă|ä", "a") %>%
-    stringr::str_replace_all("ç|ć|č", "c") %>%
-    stringr::str_replace_all("é|è|ê|ë|ē|ė|ę", "e") %>%
-    stringr::str_replace_all("í|ì|î|ï|ī|į", "i") %>%
-    stringr::str_replace_all("ñ|ń", "n") %>%
-    stringr::str_replace_all("ó|ò|ô|õ|ø|ō|ő|ö", "o") %>%
-    stringr::str_replace_all("ú|ù|û|ū|ű|ü", "u") %>%
-    stringr::str_replace_all("ý|ÿ", "y") %>%
-    stringr::str_replace_all("ß", "ss")
+    stringr::str_replace_all("[\u00e4]", "ae") %>%
+    stringr::str_replace_all("[\u00f6]", "oe") %>%
+    stringr::str_replace_all("[\u00fc]", "ue") %>%
+    stringr::str_replace_all("[\u00c4]", "ae") %>%
+    stringr::str_replace_all("[\u00d6]", "oe") %>%
+    stringr::str_replace_all("[\u00dc]", "ue") %>%
+    stringr::str_replace_all("\u00e1|\u00e0|\u00e2|\u00e3|\u00e5|\u0101|\u0103|\u00e4", "a") %>%
+    stringr::str_replace_all("\u00e7|\u0107|\u010d", "c") %>%
+    stringr::str_replace_all("\u00e9|\u00e8|\u00ea|\u00eb|\u0113|\u0117|\u0119", "e") %>%
+    stringr::str_replace_all("\u00ed|\u00ec|\u00ee|\u00ef|\u012b|\u012f", "i") %>%
+    stringr::str_replace_all("\u00f1|\u0144", "n") %>%
+    stringr::str_replace_all("\u00f3|\u00f2|\u00f4|\u00f5|\u00f8|\u014d|\u0151|\u00f6", "o") %>%
+    stringr::str_replace_all("\u00fa|\u00f9|\u00fb|\u016b|\u0171|\u00fc", "u") %>%
+    stringr::str_replace_all("\u00fd|\u00ff", "y") %>%
+    stringr::str_replace_all("\u00df", "ss")
 
   # Remove all remaining non-alphanumeric characters
   column <- gsub("[^[:alnum:]]", "", column)
@@ -61,8 +61,9 @@ extract_note <- function(df, field) {
           `:[\n]` = ":",
           `: [\n]` = ":",
           `in [\n]` = "",
-          `–` = "-",
-          ` – ` = "-",
+          # en dash: R code may only hold it as an escape
+          "\u2013" = "-",
+          " \u2013 " = "-",
           `Versanddatum im Zeitraum: KW 20.*KW 23 \\(SoSe 2025\\)` =
             "Versanddatum im Zeitraum: 12.05.2025 - 08.06.2025",
           `Versanddatum im Zeitraum: KW 44.*KW 47 \\(WiSe 2025\\)` =
@@ -141,12 +142,13 @@ get_extracted_information <- function(df, field) {
 read_KeysFromDescription <- function(df, sep = sep) {
   replace_string <- c(
     `01.11.2024 bis 31.01.2025 und 01.05.2025 bis 31.07.2025` = "01.11.2024 - 31.07.2025",
-    `–` = "-",
+    # en dash and "März": R code may only hold them as escapes
+    "\u2013" = "-",
     `bis zum` = "-",
     `bis` = "-",
     `ab dem` = "",
     `02023` = "2023",
-    `März - Juli 2022` = "1.3.2022-31.7.2022",
+    "M\u00e4rz - Juli 2022" = "1.3.2022-31.7.2022",
     `01.06 - 30.11.22` = "01.06.22 - 30.11.22",
     `10.05.2022\\. \\+ 17.05.2022` = "10.05.2022-17.05.2022",
     `bis 30.09.2022` = "1.9.2022-30.9.2022",
@@ -635,7 +637,7 @@ get_information_from_comments <- function(
     mutate(
       text = str_remove_all(
         comment,
-        "Rechnungszusatzinformationen:|Rechnungszusatzinformation:|CPC Kampagne:|\\.|€"
+        "Rechnungszusatzinformationen:|Rechnungszusatzinformation:|CPC Kampagne:|\\.|\u20ac"
       )
     ) %>%
     Billomatics::get_extracted_information(., "text") %>%

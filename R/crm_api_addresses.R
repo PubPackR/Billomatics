@@ -47,7 +47,7 @@ get_crm_addresses <- function(headers, df) {
     response <- httr::GET(url, httr::add_headers(headers))
 
     if (httr::status_code(response) != 200) {
-      warning(paste0("⚠️ Failed to fetch addresses for ", attachable_type, " ID ", attachable_id,
+      warning(paste0("\u26a0\ufe0f Failed to fetch addresses for ", attachable_type, " ID ", attachable_id,
                      " - Status: ", httr::status_code(response)))
       next
     }
@@ -82,7 +82,7 @@ get_crm_addresses <- function(headers, df) {
           all_results <- dplyr::bind_rows(all_results, address_data)
         }
       }, error = function(e) {
-        warning(paste0("⚠️ Failed to parse addresses for ID ", attachable_id, ": ", e$message))
+        warning(paste0("\u26a0\ufe0f Failed to parse addresses for ID ", attachable_id, ": ", e$message))
       })
     } else {
       # Already in flat format
@@ -189,7 +189,7 @@ add_crm_addresses <- function(headers, df) {
       )
       all_responses <- bind_rows(all_responses, addr_tibble)
     } else {
-      warning(paste0("⚠️ Failed to add address (", df$street[p], ", ", df$city[p],
+      warning(paste0("\u26a0\ufe0f Failed to add address (", df$street[p], ", ", df$city[p],
                      ") to ID ", df$attachable_id[p],
                      " - Status: ", httr::status_code(response)))
     }
@@ -250,7 +250,7 @@ remove_crm_addresses <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 204)) {
-      warning(paste0("⚠️ Failed to remove address ID ", df$address_id[r],
+      warning(paste0("\u26a0\ufe0f Failed to remove address ID ", df$address_id[r],
                      " from ", df$attachable_type[r], " ID ", df$attachable_id[r],
                      " - Status: ", httr::status_code(response)))
     }

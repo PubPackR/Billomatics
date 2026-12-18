@@ -81,7 +81,7 @@ add_contact_details <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 201)) {
-      warning(paste0("⚠️ Failed to add contact detail (", df$contact_detail_type[p], ": ", df$field_name[p],
+      warning(paste0("\u26a0\ufe0f Failed to add contact detail (", df$contact_detail_type[p], ": ", df$field_name[p],
                      ") to ID ", df$attachable_id[p],
                      " - Status: ", httr::status_code(response)))
     }
@@ -140,7 +140,7 @@ remove_contact_details <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 204)) {
-      warning(paste0("⚠️ Failed to remove contact detail ID ", df$custom_fields_id[r],
+      warning(paste0("\u26a0\ufe0f Failed to remove contact detail ID ", df$custom_fields_id[r],
                      " from ", df$attachable_type[r], " ID ", df$attachable_id[r],
                      " - Status: ", httr::status_code(response)))
     }
@@ -186,7 +186,7 @@ get_crm_contact_details <- function(headers, df) {
     response <- httr::GET(url, httr::add_headers(headers))
 
     if (httr::status_code(response) != 200) {
-      warning(paste0("⚠️ Failed to fetch contact details for ", attachable_type, " ID ", attachable_id,
+      warning(paste0("\u26a0\ufe0f Failed to fetch contact details for ", attachable_type, " ID ", attachable_id,
                      " - Status: ", httr::status_code(response)))
       next
     }
@@ -223,7 +223,8 @@ get_crm_contact_details <- function(headers, df) {
             all_results <- dplyr::bind_rows(all_results, type_data)
           }
         }, error = function(e) {
-          warning(paste0("⚠️ Failed to parse ", type, " contact details for ID ", attachable_id, ": ", e$message))
+          warning(paste0("\u26a0\ufe0f Failed to parse ", type, " contact details for ID ", attachable_id, ": ",
+                         e$message))
         })
       }
     }

@@ -40,7 +40,7 @@ get_crm_positions <- function(headers, df) {
     response <- httr::GET(url, httr::add_headers(headers))
 
     if (httr::status_code(response) != 200) {
-      warning(paste0("⚠️ Failed to fetch positions for person ID ", person_id,
+      warning(paste0("\u26a0\ufe0f Failed to fetch positions for person ID ", person_id,
                      " - Status: ", httr::status_code(response)))
       next
     }
@@ -138,7 +138,7 @@ update_crm_position <- function(headers, df) {
     has_updates <- length(position_data$position) > 3
 
     if (!has_updates) {
-      warning(paste0("⚠️ No position data to update for row ", p, ", skipping"))
+      warning(paste0("\u26a0\ufe0f No position data to update for row ", p, ", skipping"))
       next
     }
 
@@ -155,7 +155,7 @@ update_crm_position <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 201, 204)) {
-      warning(paste0("⚠️ Failed to update position ID ", df$position_id[p],
+      warning(paste0("\u26a0\ufe0f Failed to update position ID ", df$position_id[p],
                      " for person ID ", df$attachable_id[p],
                      " - Status: ", httr::status_code(response)))
     }
@@ -240,7 +240,7 @@ create_crm_position <- function(headers, df) {
       )
       all_responses <- bind_rows(all_responses, position_tibble)
     } else {
-      warning(paste0("⚠️ Failed to create position for person ID ", df$attachable_id[p],
+      warning(paste0("\u26a0\ufe0f Failed to create position for person ID ", df$attachable_id[p],
                      " at company ID ", df$company_id[p],
                      " - Status: ", httr::status_code(response)))
     }

@@ -88,10 +88,10 @@ postgres_rename_table <- function(con, schema, old_name, new_name) {
     }
 
     DBI::dbExecute(con, query)
-    message(sprintf("✅ Table '%s.%s' renamed to '%s.%s'", schema_old, old_name, schema_new, new_name))
+    message(sprintf("\u2705 Table '%s.%s' renamed to '%s.%s'", schema_old, old_name, schema_new, new_name))
     return(TRUE)
   }, error = function(e) {
-    message("❌ Error renaming table: ", e$message)
+    message("\u274c Error renaming table: ", e$message)
     return(FALSE)
   })
 }

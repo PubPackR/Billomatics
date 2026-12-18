@@ -103,20 +103,21 @@ postgres_connect <- function(postgres_keys = NULL,
 
   if (!is_interactive) { # Server Modus
 
-    message("ℹ️ Server-Modus erkannt - Gebe nur Connection zurück")
+    message("\u2139\ufe0f Server-Modus erkannt - Gebe nur Connection zur\u00fcck")
     if (is.null(con)) { # Wenn keine Connection übergeben wird, dann erstelle eine neue
       if (is.null(postgres_keys)) { # Wenn keine Keys übergeben werden, dann stoppe die Funktion
-        stop("Bitte entweder eine bestehende Connection übergeben oder die Keys für eine neue Postgres-Verbindung.")
+        stop("Bitte entweder eine bestehende Connection \u00fcbergeben ",
+             "oder die Keys f\u00fcr eine neue Postgres-Verbindung.")
       }
       con <- postgres_connect_intern_function(postgres_keys = postgres_keys, force_interactive = force_interactive)
       return(con)
     }
-    message("ℹ️ Server-Modus erkannt und bestehende Connection übergeben. Gebe diese zurück.")
+    message("\u2139\ufe0f Server-Modus erkannt und bestehende Connection \u00fcbergeben. Gebe diese zur\u00fcck.")
     return(con)
 
   } else { # Interaktiver Modus
 
-    message("ℹ️ Interaktiver Modus erkannt – verbinde mit lokaler PostgreSQL-Datenbank")
+    message("\u2139\ufe0f Interaktiver Modus erkannt \u2013 verbinde mit lokaler PostgreSQL-Datenbank")
     if (is.null(con)) { # Wenn keine Connection übergeben wird, dann erstelle eine neue
       if (is.null(local_pw)) { # Wenn kein Passwort übergeben wird, dann frage es ab
         # Only the local database's password: since 0.0.0.9179 nothing else
@@ -125,7 +126,8 @@ postgres_connect <- function(postgres_keys = NULL,
           "Password of your local PostgreSQL user '%s' (local database, not production):", local_user
         ))
         if (is.null(local_pw)) { # Wenn immer noch kein Passwort übergeben wird, dann stoppe die Funktion
-          stop("Bitte entweder eine bestehende Connection übergeben oder das Passwort für die lokale DB angeben.")
+          stop("Bitte entweder eine bestehende Connection \u00fcbergeben ",
+               "oder das Passwort f\u00fcr die lokale DB angeben.")
         }
       }
       result <- connect_with_retry(postgres_keys = postgres_keys, local_pw = local_pw,
@@ -149,7 +151,7 @@ postgres_connect <- function(postgres_keys = NULL,
 
     if (update_local_tables) {
       if (verbose) {
-        message("📡 Baue SSH-Verbindung für intelligente Update-Prüfung auf...")
+        message("\U0001f4e1 Baue SSH-Verbindung f\u00fcr intelligente Update-Pr\u00fcfung auf...")
       }
 
       # No credential is fetched: the remote psql calls connect through
@@ -191,12 +193,12 @@ postgres_connect <- function(postgres_keys = NULL,
           WHERE schemaname NOT IN ('information_schema', 'pg_catalog')
         ")
       }, error = function(e) {
-        if (verbose) message(sprintf("⚠ View-Sicherung fehlgeschlagen: %s", e$message))
+        if (verbose) message(sprintf("\u26a0 View-Sicherung fehlgeschlagen: %s", e$message))
         data.frame(schemaname = character(0), viewname = character(0), definition = character(0))
       })
 
       if (nrow(saved_views) > 0 && verbose) {
-        message(sprintf("💾 %d View(s) gesichert: %s",
+        message(sprintf("\U0001f4be %d View(s) gesichert: %s",
                         nrow(saved_views),
                         paste0(saved_views$schemaname, ".", saved_views$viewname, collapse = ", ")))
       }
@@ -204,7 +206,7 @@ postgres_connect <- function(postgres_keys = NULL,
       for (table_name in tables_to_pull) {
 
         if (verbose) {
-          message("⬇️ Ziehe Tabelle aus Produktion: ", table_name)
+          message("\u2b07\ufe0f Ziehe Tabelle aus Produktion: ", table_name)
         }
         results <- postgres_pull_production_tables(
           table = table_name,  # einzeln übergeben
@@ -259,7 +261,7 @@ postgres_connect <- function(postgres_keys = NULL,
             restore_error <- tryCatch({
               sql <- sprintf('CREATE OR REPLACE VIEW "%s"."%s" AS %s', view_schema, view_name, view_def)
               DBI::dbExecute(con, sql)
-              if (verbose) message(sprintf("✔ View wiederhergestellt: %s", view_full))
+              if (verbose) message(sprintf("\u2714 View wiederhergestellt: %s", view_full))
               NULL
             }, error = function(e) conditionMessage(e))
 
@@ -274,7 +276,7 @@ postgres_connect <- function(postgres_keys = NULL,
         # Verbliebene Fehler melden
         for (i in remaining) {
           if (i %in% failed) {
-            message(sprintf("⚠ View %s.%s konnte nicht wiederhergestellt werden: %s",
+            message(sprintf("\u26a0 View %s.%s konnte nicht wiederhergestellt werden: %s",
                             saved_views$schemaname[i], saved_views$viewname[i], restore_errors[i]))
           }
         }
@@ -282,15 +284,15 @@ postgres_connect <- function(postgres_keys = NULL,
 
       # Nach dem Laden aller Tabellen: Finale Überprüfung aller Identity-Sequenzen
       # (als Sicherheit, falls irgendwo etwas schief ging)
-      message("🔄 Überprüfe Identity-Sequenzen für alle Tabellen...")
+      message("\U0001f504 \u00dcberpr\u00fcfe Identity-Sequenzen f\u00fcr alle Tabellen...")
       postgres_restart_identities(con = con)
 
     } else {
-      message("✅ Alle Tabellen bereits lokal vorhanden. Kein Download nötig.")
+      message("\u2705 Alle Tabellen bereits lokal vorhanden. Kein Download n\u00f6tig.")
 
       # Bei update_local_tables = TRUE: Funktionen trotzdem aktualisieren
       if (update_local_tables && !is.null(ssh_session_for_check)) {
-        message("🔄 Aktualisiere Funktionen...")
+        message("\U0001f504 Aktualisiere Funktionen...")
         sync_schemas_to_local(
           con = con,
           ssh_session = ssh_session_for_check[[1]],
@@ -434,7 +436,7 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
   }
 
   if (is.null(passwd) || length(passwd) == 0 || passwd == "") {
-    passwd <- getPass("Gib dein Passphrase für den SSH Key ein:")
+    passwd <- getPass("Gib dein Passphrase f\u00fcr den SSH Key ein:")
   }
 
   #message("🔐 Aufbau SSH-Verbindung...")
@@ -446,7 +448,7 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
   for (attempt in 1:max_retries) {
     result <- tryCatch({
       if (attempt > 1) {
-        message(sprintf("🔄 Verbindungsversuch %d von %d...", attempt, max_retries))
+        message(sprintf("\U0001f504 Verbindungsversuch %d von %d...", attempt, max_retries))
       }
 
       ssh_session <- ssh::ssh_connect(
@@ -467,7 +469,7 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
     # Wenn erfolgreich, gebe Session zurück
     if (result$success) {
       if (attempt > 1) {
-        message("✅ SSH-Verbindung erfolgreich hergestellt")
+        message("\u2705 SSH-Verbindung erfolgreich hergestellt")
       }
       return(list(result$session, passwd))
     }
@@ -479,11 +481,11 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
       # Letzter Versuch fehlgeschlagen - Fehler werfen
       error_msg <- sprintf(
         paste0(
-          "Fehler beim Aufbau der SSH-Verbindung nach %d Versuchen: %s\n\nMögliche Lösungen:\n",
-          "- Überprüfe deine Netzwerkverbindung\n",
+          "Fehler beim Aufbau der SSH-Verbindung nach %d Versuchen: %s\n\nM\u00f6gliche L\u00f6sungen:\n",
+          "- \u00dcberpr\u00fcfe deine Netzwerkverbindung\n",
           "- Stelle sicher, dass du mit dem VPN verbunden bist (falls erforderlich)\n",
-          "- Überprüfe, ob der SSH-Server erreichbar ist\n",
-          "- Versuche es später erneut"
+          "- \u00dcberpr\u00fcfe, ob der SSH-Server erreichbar ist\n",
+          "- Versuche es sp\u00e4ter erneut"
         ),
         max_retries,
         result$error$message
@@ -533,7 +535,7 @@ postgres_pull_production_tables <- function(table = NULL,
                                             verbose = FALSE) {
 
   if (!interactive()) {
-    message("Die Funktion 'pull_production_tables' wird nur in interaktiven Sitzungen ausgeführt.")
+    message("Die Funktion 'pull_production_tables' wird nur in interaktiven Sitzungen ausgef\u00fchrt.")
     return(list(NULL, NULL)) # should never happen
   }
 
@@ -583,7 +585,7 @@ postgres_pull_production_tables <- function(table = NULL,
     DBI::dbExecute(local_con, "SET client_min_messages TO NOTICE;")
 
     if (verbose) {
-      message(sprintf("📤 Schreibe Tabelle %s nach PostgreSQL (%s.%s)", table, schema, table_name))
+      message(sprintf("\U0001f4e4 Schreibe Tabelle %s nach PostgreSQL (%s.%s)", table, schema, table_name))
     }
 
     write_table_with_metadata(con = local_con, schema = schema, table_name = table_name,
@@ -617,7 +619,7 @@ connect_to_studyflix_ssh <- function(ssh_key_path = NULL, preset_ssh_key = "") {
 
   # Existenz des SSH-Keys prüfen
   if (!file.exists(ssh_key_path)) {
-    warning(sprintf("❌ Die angegebene SSH-Key-Datei existiert nicht: %s", ssh_key_path))
+    warning(sprintf("\u274c Die angegebene SSH-Key-Datei existiert nicht: %s", ssh_key_path))
     return(list(NULL, NULL))
   }
 
@@ -668,9 +670,9 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
                                         verbose = FALSE) {
   if (!verbose) {
     # Im non-verbose Modus: nur Tabellenname anzeigen
-    message(sprintf("📥 %s", table))
+    message(sprintf("\U0001f4e5 %s", table))
   } else {
-    message(sprintf("📥 Versuche Tabelle zu laden: %s", table))
+    message(sprintf("\U0001f4e5 Versuche Tabelle zu laden: %s", table))
   }
 
   # Metadaten abrufen
@@ -703,11 +705,11 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     error_msg <- trimws(count_part)
 
     if (grepl("does not exist|existiert nicht|relation.*not found", error_msg, ignore.case = TRUE)) {
-      message(sprintf("❌ Tabelle %s existiert nicht in der Produktionsdatenbank", table))
+      message(sprintf("\u274c Tabelle %s existiert nicht in der Produktionsdatenbank", table))
     } else if (grepl("permission denied|Zugriff verweigert", error_msg, ignore.case = TRUE)) {
-      message(sprintf("❌ Keine Berechtigung für Tabelle %s", table))
+      message(sprintf("\u274c Keine Berechtigung f\u00fcr Tabelle %s", table))
     } else {
-      message(sprintf("❌ Fehler bei Tabelle %s: %s", table, error_msg))
+      message(sprintf("\u274c Fehler bei Tabelle %s: %s", table, error_msg))
     }
     return(NULL)
   }
@@ -720,7 +722,7 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     names(df) <- metadata$data_types$column_name
     df <- apply_column_types(df, metadata$data_types)
     if (verbose) {
-      message(sprintf("✅ Tabelle %s ist leer (0 Zeilen)", table))
+      message(sprintf("\u2705 Tabelle %s ist leer (0 Zeilen)", table))
     }
     return(list(data = df, metadata = metadata, ssh_session = ssh_session))
   }
@@ -732,7 +734,7 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
   num_chunks <- min(max_chunks, ceiling(total_rows / chunk_size))
   adjusted_chunk_size <- ceiling(total_rows / num_chunks)
   if (verbose) {
-    message(sprintf("📊 Tabelle enthält %d Zeilen - lade in %d Chunks (Chunk-Größe: %d)...",
+    message(sprintf("\U0001f4ca Tabelle enth\u00e4lt %d Zeilen - lade in %d Chunks (Chunk-Gr\u00f6\u00dfe: %d)...",
                     total_rows, num_chunks, adjusted_chunk_size))
   }
 
@@ -746,9 +748,10 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     progress_pct <- round(100 * rows_loaded / total_rows)
     progress_bar_length <- 20
     filled <- round(progress_bar_length * rows_loaded / total_rows)
-    bar <- paste0(paste(rep("█", filled), collapse = ""), paste(rep("░", progress_bar_length - filled), collapse = ""))
+    bar <- paste0(paste(rep("\u2588", filled), collapse = ""),
+                  paste(rep("\u2591", progress_bar_length - filled), collapse = ""))
 
-    cat(sprintf("\r  ⏳ [%s] %d%% (%d/%d Zeilen)", bar, progress_pct, rows_loaded, total_rows))
+    cat(sprintf("\r  \u23f3 [%s] %d%% (%d/%d Zeilen)", bar, progress_pct, rows_loaded, total_rows))
     flush.console()
 
     # Alle Chunks bekommen HEADER - wir filtern später beim Lesen
@@ -774,7 +777,7 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     if (status != 0 ||
           (grepl("error", data_part, ignore.case = TRUE) && grepl("^ERROR:", output, ignore.case = TRUE))) {
       error_msg <- if (grepl("error", data_part, ignore.case = TRUE)) data_part else "Unbekannter Fehler"
-      message(sprintf("❌ Fehler bei Chunk %d: %s", chunk_num, error_msg))
+      message(sprintf("\u274c Fehler bei Chunk %d: %s", chunk_num, error_msg))
       return(NULL)
     }
 
@@ -798,7 +801,7 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
       }
       raw_df
     }, error = function(e) {
-      message(sprintf("❌ Fehler beim Parsen von Chunk %d: %s", chunk_num, e$message))
+      message(sprintf("\u274c Fehler beim Parsen von Chunk %d: %s", chunk_num, e$message))
       return(NULL)
     })
 
@@ -822,7 +825,7 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
 
   # Alle Chunks zusammenfügen und Typen anwenden
   if (verbose) {
-    message("🔗 Füge Chunks zusammen...")
+    message("\U0001f517 F\u00fcge Chunks zusammen...")
   }
   df <- tryCatch({
     combined_df <- do.call(rbind, all_chunks)
@@ -830,13 +833,13 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     combined_df <- apply_column_types(combined_df, metadata$data_types)
     as.data.frame(combined_df, stringsAsFactors = FALSE)
   }, error = function(e) {
-    message(sprintf("❌ Fehler beim Zusammenfügen der Chunks: %s", e$message))
+    message(sprintf("\u274c Fehler beim Zusammenf\u00fcgen der Chunks: %s", e$message))
     return(NULL)
   })
 
   if (!is.null(df)) {
     if (verbose) {
-      message(sprintf("✅ Tabelle %s erfolgreich geladen (%d Zeilen)", table, nrow(df)))
+      message(sprintf("\u2705 Tabelle %s erfolgreich geladen (%d Zeilen)", table, nrow(df)))
     }
     return(list(data = df, metadata = metadata, ssh_session = ssh_session))
   } else {
@@ -1069,22 +1072,22 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
           tryCatch({
             DBI::dbExecute(con, query)
             if (verbose) {
-              message(glue::glue("✔ FOREIGN KEY added: {table_name} → {ref_table}"))
+              message(glue::glue("\u2714 FOREIGN KEY added: {table_name} \u2192 {ref_table}"))
             }
           }, error = function(e) {
             if (verbose) {
-              message(glue::glue("✖ Failed to add FK {constraint_name}: {e$message}"))
+              message(glue::glue("\u2716 Failed to add FK {constraint_name}: {e$message}"))
             }
           })
         } else {
           if (verbose) {
-            message(glue::glue("⚠ Constraint {constraint_name} already exists, skipping."))
+            message(glue::glue("\u26a0 Constraint {constraint_name} already exists, skipping."))
           }
         }
       } else {
         if (verbose) {
           message(glue::glue(
-            "⚠ Foreign key skipped: {table_name} → {ref_table}. Load {ref_table} before {table_name}."
+            "\u26a0 Foreign key skipped: {table_name} \u2192 {ref_table}. Load {ref_table} before {table_name}."
           ))
         }
       }
@@ -1186,7 +1189,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
         DBI::dbExecute(con, query)
       }, error = function(e) {
         # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
-        cat(sprintf("Fehler beim Erstellen eines DEFAULT Values für Spalte '%s': %s\n", col, e$message))
+        cat(sprintf("Fehler beim Erstellen eines DEFAULT Values f\u00fcr Spalte '%s': %s\n", col, e$message))
       })
     }
   }
@@ -1300,7 +1303,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
 
   if (total_rows == 0) {
     if (verbose) {
-      message("  ⚠️ Keine Daten zum Schreiben vorhanden")
+      message("  \u26a0\ufe0f Keine Daten zum Schreiben vorhanden")
     }
     return(NULL)
   }
@@ -1313,7 +1316,8 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     table_data_with_meta$data <-
       table_data_with_meta$data[, !names(table_data_with_meta$data) %in% gen_col_names, drop = FALSE]
     if (verbose) {
-      message(sprintf("  🔧 %d GENERATED COLUMNS entfernt (werden automatisch berechnet)", length(gen_col_names)))
+      message(sprintf("  \U0001f527 %d GENERATED COLUMNS entfernt (werden automatisch berechnet)",
+                      length(gen_col_names)))
     }
   }
 
@@ -1325,26 +1329,26 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     id_values <- table_data_with_meta$data[[col_name]]
     duplicated_ids <- id_values[duplicated(id_values)]
     if (length(duplicated_ids) > 0 && verbose) {
-      message(sprintf("  ⚠️ WARNUNG: %d doppelte IDs in den Daten gefunden!", length(duplicated_ids)))
+      message(sprintf("  \u26a0\ufe0f WARNUNG: %d doppelte IDs in den Daten gefunden!", length(duplicated_ids)))
       message(sprintf("  Beispiele: %s", paste(head(duplicated_ids, 5), collapse = ", ")))
-      message("  → Die Daten aus der Produktion enthalten bereits Duplikate!")
+      message("  \u2192 Die Daten aus der Produktion enthalten bereits Duplikate!")
     }
 
     max_id <- max(id_values, na.rm = TRUE)
     min_id <- min(id_values, na.rm = TRUE)
     if (verbose) {
-      message(sprintf("  📊 ID-Range: %s bis %s (%d Zeilen)", min_id, max_id, total_rows))
+      message(sprintf("  \U0001f4ca ID-Range: %s bis %s (%d Zeilen)", min_id, max_id, total_rows))
     }
 
     # WICHTIG: Sortiere die Daten nach ID, um sicherzustellen, dass jede ID nur in einem Chunk ist
     # (Verhindert Duplikate über Chunk-Grenzen hinweg)
     if (!is.unsorted(id_values)) {
       if (verbose) {
-        message("  ✓ Daten sind bereits nach ID sortiert")
+        message("  \u2713 Daten sind bereits nach ID sortiert")
       }
     } else {
       if (verbose) {
-        message("  🔄 Sortiere Daten nach ID für sichere Chunk-Verarbeitung...")
+        message("  \U0001f504 Sortiere Daten nach ID f\u00fcr sichere Chunk-Verarbeitung...")
       }
       table_data_with_meta$data <- table_data_with_meta$data[order(table_data_with_meta$data[[col_name]]), ]
     }
@@ -1360,11 +1364,11 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
                              as.character(max_id + 1))
         DBI::dbExecute(con, alter_qry)
         if (verbose) {
-          message(sprintf("  🔢 Identity-Sequenz auf %s gesetzt (höchste ID + 1)", max_id + 1))
+          message(sprintf("  \U0001f522 Identity-Sequenz auf %s gesetzt (h\u00f6chste ID + 1)", max_id + 1))
         }
       }, error = function(e) {
         if (verbose) {
-          message("  ⚠️ Konnte Identity-Sequenz nicht vorab setzen: ", e$message)
+          message("  \u26a0\ufe0f Konnte Identity-Sequenz nicht vorab setzen: ", e$message)
         }
       })
     }
@@ -1381,7 +1385,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     # Large table - write in chunks
     num_chunks <- ceiling(total_rows / chunk_size)
     if (verbose) {
-      message(sprintf("  📝 Schreibe %d Zeilen in %d Batches...", total_rows, num_chunks))
+      message(sprintf("  \U0001f4dd Schreibe %d Zeilen in %d Batches...", total_rows, num_chunks))
     }
 
     # Verwende dbWriteTable mit append=TRUE statt dbAppendTable
@@ -1401,7 +1405,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
           row.names = FALSE
         )
         if (verbose && (chunk_num %% 5 == 0 || chunk_num == num_chunks)) {
-          message(sprintf("    ✓ Batch %d/%d geschrieben (%d Zeilen)", chunk_num, num_chunks, end_idx))
+          message(sprintf("    \u2713 Batch %d/%d geschrieben (%d Zeilen)", chunk_num, num_chunks, end_idx))
         }
       }, error = function(e) {
         stop(sprintf("Fehler beim Schreiben von Batch %d: %s", chunk_num, e$message))
@@ -1561,7 +1565,7 @@ get_requested_views <- function(ssh_session, views) {
     schema <- split[1]
     view_name <- split[2]
 
-    message(paste("📥 Versuche View zu laden:", view))
+    message(paste("\U0001f4e5 Versuche View zu laden:", view))
 
     view_full_name <- sprintf('"%s"."%s"', schema, view_name)
     cmd <- remote_psql(sprintf(
@@ -1627,17 +1631,17 @@ load_view_definitions_to_new_db <- function(view_definitions, con) {
 
     tryCatch({
       DBI::dbExecute(con, view_sql)
-      message(sprintf("✅ View '%s' erfolgreich erstellt.", view_name))
+      message(sprintf("\u2705 View '%s' erfolgreich erstellt.", view_name))
     }, error = function(e) {
       # Prüfen auf Fehlermeldung "relation ... does not exist"
       if (grepl("relation \"([^\"]+)\" does not exist", e$message, ignore.case = TRUE)) {
         fehlende_tabelle <- sub(".*relation \"([^\"]+)\" does not exist.*", "\\1", e$message, ignore.case = TRUE)
-        message(sprintf("❌ Fehler beim Erstellen der View '%s':", view_name))
+        message(sprintf("\u274c Fehler beim Erstellen der View '%s':", view_name))
         message(sprintf(paste0("   Die Tabelle '%s' fehlt in der lokalen DB. Bitte stelle sicher, ",
                                "dass diese Tabelle zuerst mit heruntergeladen und geladen wird."),
                         fehlende_tabelle))
       } else {
-        message(sprintf("❌ Fehler beim Erstellen der View '%s':", view_name))
+        message(sprintf("\u274c Fehler beim Erstellen der View '%s':", view_name))
         message(e$message)
       }
     })
@@ -1681,7 +1685,7 @@ load_functions_to_new_db <- function(function_string, con, verbose = FALSE) {
       }, error = function(e) {
         error_count <- error_count + 1
         if (verbose) {
-          cat(sprintf("⚠️ Error loading function %s: %s\n", function_name, e$message))
+          cat(sprintf("\u26a0\ufe0f Error loading function %s: %s\n", function_name, e$message))
         }
       })
     }
@@ -1690,10 +1694,10 @@ load_functions_to_new_db <- function(function_string, con, verbose = FALSE) {
   # Zusammenfassung statt einzelne Messages
   if (verbose) {
     if (loaded_count > 0) {
-      message(sprintf("✅ %d PostgreSQL functions loaded", loaded_count))
+      message(sprintf("\u2705 %d PostgreSQL functions loaded", loaded_count))
     }
     if (error_count > 0) {
-      message(sprintf("⚠️ %d functions failed to load", error_count))
+      message(sprintf("\u26a0\ufe0f %d functions failed to load", error_count))
     }
   }
 }
@@ -1726,7 +1730,7 @@ sync_schemas_to_local <- function(con, ssh_session, verbose = FALSE) {
   schemas_df <- tryCatch({
     execute_psql_query(schema_query, ssh_session)
   }, error = function(e) {
-    if (verbose) message(sprintf("⚠️ Schema-Abgleich fehlgeschlagen: %s", e$message))
+    if (verbose) message(sprintf("\u26a0\ufe0f Schema-Abgleich fehlgeschlagen: %s", e$message))
     NULL
   })
 
@@ -1747,12 +1751,12 @@ sync_schemas_to_local <- function(con, ssh_session, verbose = FALSE) {
       DBI::dbExecute(con, sprintf('CREATE SCHEMA IF NOT EXISTS "%s";', schema))
       created <- created + 1
     }, error = function(e) {
-      if (verbose) message(sprintf("⚠️ Schema '%s' konnte nicht angelegt werden: %s", schema, e$message))
+      if (verbose) message(sprintf("\u26a0\ufe0f Schema '%s' konnte nicht angelegt werden: %s", schema, e$message))
     })
   }
 
   if (verbose) {
-    message(sprintf("🗂️ %d Schema(s) lokal sichergestellt", created))
+    message(sprintf("\U0001f5c2\ufe0f %d Schema(s) lokal sichergestellt", created))
   }
 
   invisible(NULL)
@@ -2211,7 +2215,8 @@ apply_column_types <- function(df, type_info) {
       )
     }, error = function(e) {
       # Bei Konvertierungsfehler: Werte als character belassen
-      message(sprintf("⚠️ Fehler bei Konvertierung von Spalte '%s' zu Typ '%s': %s - Spalte bleibt als character",
+      message(sprintf(paste0("\u26a0\ufe0f Fehler bei Konvertierung von Spalte '%s' zu Typ '%s': %s - ",
+                             "Spalte bleibt als character"),
                       col, type, e$message))
       as.character(raw_values)
     })
@@ -2272,9 +2277,9 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
     for (table in tables) {
       if (needs_update_list[[table]]) {
         tables_to_update <- c(tables_to_update, table)
-        message("✓ ", table, " wird aktualisiert (Änderungen erkannt)")
+        message("\u2713 ", table, " wird aktualisiert (\u00c4nderungen erkannt)")
       } else {
-        message("⊘ ", table, " übersprungen (keine Änderungen)")
+        message("\u2298 ", table, " \u00fcbersprungen (keine \u00c4nderungen)")
       }
     }
 
@@ -2283,7 +2288,8 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
 
   # Fallback: Wenn keine SSH-Verbindung verfügbar, alle Tabellen zurückgeben
   if (verbose) {
-    message("⚠ Keine SSH-Verbindung für intelligente Update-Prüfung verfügbar, alle Tabellen werden aktualisiert")
+    message("\u26a0 Keine SSH-Verbindung f\u00fcr intelligente Update-Pr\u00fcfung verf\u00fcgbar, ",
+            "alle Tabellen werden aktualisiert")
   }
   return(tables)
 }
@@ -2355,8 +2361,8 @@ postgres_connect_intern_function <- function(local_host = "localhost",
     if (is_interactive) {
 
       if (is.null(local_pw)) {
-        message("ℹ️ Interaktiver Modus erkannt – verbinde mit lokaler PostgreSQL-Datenbank")
-        local_pw <- getPass::getPass("Gib das Passwort für die lokale Datenbank (Standard: Produktnutzer) ein:")
+        message("\u2139\ufe0f Interaktiver Modus erkannt \u2013 verbinde mit lokaler PostgreSQL-Datenbank")
+        local_pw <- getPass::getPass("Gib das Passwort f\u00fcr die lokale Datenbank (Standard: Produktnutzer) ein:")
       }
 
       # Step 1: Connect to the default 'postgres' database
@@ -2370,7 +2376,7 @@ postgres_connect_intern_function <- function(local_host = "localhost",
           password = local_pw
         )
       }, error = function(e) {
-        message("❌ Verbindung zum lokalen PostgreSQL-Server fehlgeschlagen.")
+        message("\u274c Verbindung zum lokalen PostgreSQL-Server fehlgeschlagen.")
         return(NULL)
       })
 
@@ -2381,7 +2387,7 @@ postgres_connect_intern_function <- function(local_host = "localhost",
 
       # Step 3: Create the database if it doesn't exist
       if (nrow(db_exists) == 0) {
-        message(sprintf("📦 Lokale Datenbank '%s' existiert noch nicht. Wird erstellt...", local_dbname))
+        message(sprintf("\U0001f4e6 Lokale Datenbank '%s' existiert noch nicht. Wird erstellt...", local_dbname))
         DBI::dbExecute(admin_con, sprintf("CREATE DATABASE \"%s\";", local_dbname))
       }
 
@@ -2399,7 +2405,7 @@ postgres_connect_intern_function <- function(local_host = "localhost",
 
       rm(local_pw)
 
-      message("✅ Erfolgreich mit der lokalen Datenbank verbunden (studyflix_local)")
+      message("\u2705 Erfolgreich mit der lokalen Datenbank verbunden (studyflix_local)")
       return(local_con)
     } else {
       # 🌐 Produktionsverbindung außerhalb von interactive()
@@ -2413,12 +2419,12 @@ postgres_connect_intern_function <- function(local_host = "localhost",
         sslmode = "verify-full",
         sslrootcert = ssl_cert_path
       )
-      message(sprintf("✅ Erfolgreich verbunden mit PostgreSQL-DB '%s' auf Host '%s'",
+      message(sprintf("\u2705 Erfolgreich verbunden mit PostgreSQL-DB '%s' auf Host '%s'",
                       postgres_keys[[3]], postgres_keys[[4]]))
       return(con)
     }
   }, error = function(e) {
-    stop(sprintf("❌ Verbindung zur PostgreSQL-Datenbank fehlgeschlagen: %s", e$message))
+    stop(sprintf("\u274c Verbindung zur PostgreSQL-Datenbank fehlgeschlagen: %s", e$message))
   })
 }
 
@@ -2474,7 +2480,7 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
   }
 
   if (verbose) {
-    message(sprintf("🔍 Prüfe Update-Status für %d Tabellen (batched)...", length(tables)))
+    message(sprintf("\U0001f50d Pr\u00fcfe Update-Status f\u00fcr %d Tabellen (batched)...", length(tables)))
   }
 
   # Helper: Führt SQL-Queries in Batches über SSH aus (max 10 pro Batch)
@@ -2594,7 +2600,7 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     if (table %in% views_on_server) {
       needs_update[[table]] <- TRUE
       if (verbose) {
-        message(sprintf("  ✓ %s: View → wird immer aktualisiert", table))
+        message(sprintf("  \u2713 %s: View \u2192 wird immer aktualisiert", table))
       }
     }
   }
@@ -2681,12 +2687,12 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     if (!local_info[[table]]$exists) {
       needs_update[[table]] <- TRUE
       if (verbose) {
-        message(sprintf("  ✓ %s: Nicht lokal vorhanden → Update erforderlich", table))
+        message(sprintf("  \u2713 %s: Nicht lokal vorhanden \u2192 Update erforderlich", table))
       }
     } else if (!local_info[[table]]$has_updated_at) {
       needs_update[[table]] <- TRUE
       if (verbose) {
-        message(sprintf("  ✓ %s: Keine updated_at Spalte → wird immer aktualisiert", table))
+        message(sprintf("  \u2713 %s: Keine updated_at Spalte \u2192 wird immer aktualisiert", table))
       }
     }
   }
@@ -2699,7 +2705,7 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
   }
 
   if (verbose) {
-    message(sprintf("🔍 Prüfe %d Tabellen auf Server...", length(tables_to_check)))
+    message(sprintf("\U0001f50d Pr\u00fcfe %d Tabellen auf Server...", length(tables_to_check)))
   }
 
   # Step 2: Batched Server Check (1-2 SSH Queries statt 5*N)
@@ -2734,7 +2740,7 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     if (!table %in% server_has_updated_at) {
       needs_update[[table]] <- TRUE
       if (verbose) {
-        message(sprintf("  ✓ %s: Server hat keine updated_at Spalte → wird immer aktualisiert", table))
+        message(sprintf("  \u2713 %s: Server hat keine updated_at Spalte \u2192 wird immer aktualisiert", table))
       }
     }
   }
@@ -2783,9 +2789,9 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
         reason <- if (server_time > local_time) {
           sprintf("Timestamp: %s > %s", server_max_updated, local_max_updated)
         } else {
-          sprintf("Row count: %d ≠ %d", server_row_count, local_row_count)
+          sprintf("Row count: %d \u2260 %d", server_row_count, local_row_count)
         }
-        message(sprintf("  ✓ %s: Update erforderlich (%s)", table, reason))
+        message(sprintf("  \u2713 %s: Update erforderlich (%s)", table, reason))
       } else {
         message(sprintf("  - %s: Bereits aktuell", table))
       }
@@ -2797,14 +2803,14 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     if (is.null(needs_update[[table]])) {
       needs_update[[table]] <- TRUE
       if (verbose) {
-        message(sprintf("  ⚠ %s: Keine Server-Response → Update erforderlich (Sicherheit)", table))
+        message(sprintf("  \u26a0 %s: Keine Server-Response \u2192 Update erforderlich (Sicherheit)", table))
       }
     }
   }
 
   if (verbose) {
     n_updates <- sum(unlist(needs_update))
-    message(sprintf("✅ Batch-Check abgeschlossen: %d von %d Tabellen benötigen Update",
+    message(sprintf("\u2705 Batch-Check abgeschlossen: %d von %d Tabellen ben\u00f6tigen Update",
                     n_updates, length(tables)))
   }
 

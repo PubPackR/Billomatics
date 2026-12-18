@@ -28,7 +28,8 @@ rename_product <- function(df) {
           "Sponsorship|Logo|Branding_Berufe|Branding Berufsbilder|Exklusiv-Werbepartnerschaft"
         ) ~ "Branding Berufe"
       ),
-      Gebühr = str_detect(Produkt, "ebühr"),
+      # The column is "Gebühr"; R code may only hold the umlaut as an escape
+      "Geb\u00fchr" = str_detect(Produkt, "eb\u00fchr"),
       Produkt_short = case_when(
         str_detect(
           string = Produkt,
@@ -42,8 +43,9 @@ rename_product <- function(df) {
         # str_detect(string = title, pattern = "Erklärvideos|Lerninhalte") &
         #   Gebühr ~ "E-Learning",
         str_detect(string = Produkt, pattern = "Stellen") ~ "Stellenanzeigen",
-        str_detect(string = Produkt, pattern = "Stellen") & Gebühr ~ "Stellenanzeigen",
-        str_detect(string = Produkt, pattern = "Lizenzen|E-Learning|Lerninhalte") & Gebühr ~ "E-Learning",
+        str_detect(string = Produkt, pattern = "Stellen") & .data[["Geb\u00fchr"]] ~ "Stellenanzeigen",
+        str_detect(string = Produkt, pattern = "Lizenzen|E-Learning|Lerninhalte") &
+          .data[["Geb\u00fchr"]] ~ "E-Learning",
         str_detect(string = Produkt, pattern = "Newsletter|Direct Mailing") ~ "Direct Mailing",
         str_detect(string = Produkt, pattern = ".*profil") ~ "Karriereprofil",
         str_detect(
