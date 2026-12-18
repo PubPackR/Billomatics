@@ -455,8 +455,9 @@ authentication_postgresql <- function(args) {
 
   if (gsm) {
     conn <- billomatics_parse_json(
-                                   billomatics_gsm_secret("studyflix-postgresql-connection"),
-                                   "studyflix-postgresql-connection")
+      billomatics_gsm_secret("studyflix-postgresql-connection"),
+      "studyflix-postgresql-connection"
+    )
     required <- c("password", "user", "dbname", "host", "port")
     missing <- setdiff(required, names(conn))
     if (length(missing)) {
@@ -495,8 +496,9 @@ authentication_postgresql <- function(args) {
   key <- billomatics_resolve_key(args, prompt)
   credentials <- billomatics_secret("file:postgresql-credentials", args, prompt, key = key)
   server_info <- strsplit(
-                          billomatics_secret("file:postgresql-server", args, prompt, key = key),
-                          ", ", fixed = TRUE)[[1]]
+    billomatics_secret("file:postgresql-server", args, prompt, key = key),
+    ", ", fixed = TRUE
+  )[[1]]
   if (length(server_info) != 4L) {
     stop(sprintf("postgresql_server.txt decrypted to %d fields, expected 4 (user, dbname, host, port)",
                  length(server_info)), call. = FALSE)

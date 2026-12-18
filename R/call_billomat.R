@@ -898,7 +898,8 @@ post_resource <- function(billomat_id, billomat_api_key, resource, ...) {
   body_values[[resource]] <- list(...)
 
   # make the POST call
-  response <- POST(url = api_endpoint,
+  response <- POST(
+    url = api_endpoint,
     add_headers(header),
     body = toJSON(body_values),
     accept("application/json")
@@ -941,7 +942,8 @@ put_resource_values <- function(billomat_id, billomat_api_key, resource, entity_
   body_values[[resource]] <- list(...)
 
   # make the PUT call
-  response <- PUT(url = api_endpoint,
+  response <- PUT(
+    url = api_endpoint,
     add_headers(header),
     body = toJSON(body_values),
     accept("application/json")
@@ -993,7 +995,8 @@ post_comment <- function(billomat_id, billomat_api_key, comment, resource, entit
 
 
   # send the POST request
-  response <- POST(url = api_endpoint,
+  response <- POST(
+    url = api_endpoint,
     add_headers(header),
     body = toJSON(comment_data),
     accept("application/json")
@@ -1287,9 +1290,12 @@ post_complete_invoices <- function(billomatID,
       description = description,
       unit_price = as.numeric(total_net_unreduced) / as.numeric(quantity),
       reduction = paste0(
-                         round(
-                               (as.numeric(total_net_unreduced) - as.numeric(total_net)) /
-                                 as.numeric(total_net_unreduced) * 100, 2), "%"),
+        round(
+          (as.numeric(total_net_unreduced) - as.numeric(total_net)) /
+            as.numeric(total_net_unreduced) * 100, 2
+        ),
+        "%"
+      ),
       reduction = replace_na(reduction, "0%")
     )
 

@@ -46,7 +46,8 @@ put_invoice_value <- function(billomat_api_key, invoice_draft_df, field) {
     body_values <- list()
     body_values[["invoices"]][[field]] <- field_text[i]
 
-    response <- httr::PUT(url = api_endpoint,
+    response <- httr::PUT(
+      url = api_endpoint,
       httr::add_headers(header),
       body = jsonlite::toJSON(body_values),
       httr::accept("application/json")

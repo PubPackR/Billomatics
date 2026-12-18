@@ -56,12 +56,13 @@ rename_product <- function(df) {
       Produkt_short = factor(
         as.factor(Produkt_short),
         levels = c(
-                   "E-Learning",
-                   "Direct Mailing",
-                   "Karriereprofil",
-                   "Video Ads",
-                   "Branding Berufe",
-                   "Stellenanzeigen")
+          "E-Learning",
+          "Direct Mailing",
+          "Karriereprofil",
+          "Video Ads",
+          "Branding Berufe",
+          "Stellenanzeigen"
+        )
       )
     )
 
