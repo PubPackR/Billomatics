@@ -177,15 +177,6 @@ postgres_connect <- function(postgres_keys = NULL,
       # → gelten als "available" für FK-Constraints
       available_tables <- setdiff(needed_tables, tables_to_pull)
 
-      required_packages <- c("DBI", "RPostgres", "RSQLite", "ssh", "getPass", "shinymanager", "utils")
-
-      for (pkg in required_packages) {
-        if (!requireNamespace(pkg, quietly = TRUE)) {
-          install.packages(pkg)
-        }
-        suppressPackageStartupMessages(library(pkg, character.only = TRUE))
-      }
-
       # Verwende bestehende SSH-Session falls verfügbar
       if (!is.null(ssh_session_for_check)) {
         results <- ssh_session_for_check[[2]]  # SSH-Key für Wiederverwendung

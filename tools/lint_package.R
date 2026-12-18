@@ -84,7 +84,8 @@ lint_hits <- function(files, linters) {
 count_rules <- function(hits) {
   # ---- start ---- #
   counts <- table(hits$rule)
-  counts <- stats::setNames(as.integer(counts), names(counts))
+  # A table of no hits has no names, NULL, which order() cannot take: character(0) instead
+  counts <- stats::setNames(as.integer(counts), as.character(names(counts)))
   counts[order(names(counts))]
 }
 
