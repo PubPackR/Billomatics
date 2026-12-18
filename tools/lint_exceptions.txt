@@ -4,7 +4,6 @@
 # one below it until the line is lowered, so the list only shrinks.
 # Asana: https://app.asana.com/0/0/1221294187671222/f
 library_placement_linter 1
-roxygen_linter 17
 seq_linter 35
 silent_error_handler_linter 12
 superassignment_linter 12
