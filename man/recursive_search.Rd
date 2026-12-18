@@ -7,12 +7,13 @@
 recursive_search(x)
 }
 \arguments{
-\item{x}{Eine Liste oder ein verschachteltes Objekt aus \code{lazy_query}.}
+\item{x}{A list or a nested object from \code{lazy_query}.}
 }
 \value{
-Kein Rückgabewert – füllt globalen \code{result}-Vektor.
+A list of every \code{table_names} element found, outer ones first; an empty list when
+there is none.
 }
 \description{
-Durchsucht rekursiv ein List-Objekt nach \code{table_names} und speichert sie global.
+Searches a nested list, such as a \code{lazy_query}, for \code{table_names} elements at any depth.
 }
 \keyword{internal}

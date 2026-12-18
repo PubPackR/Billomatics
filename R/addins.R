@@ -18,48 +18,51 @@ extract_postgres_tables <- function(text) {
   exprs <- tryCatch(parse(text = text), error = function(e) NULL)
 
   if (!is.null(exprs)) {
+    # The tables named in e and in the calls inside it, in the order they appear
     walk_expr <- function(e) {
-      if (is.call(e)) {
-        args <- as.list(e)
-
-        # analyze postgres_connect with needed_tables parameter
-        if ("needed_tables" %in% names(args)) {
-          val <- args[["needed_tables"]]
-          if (is.call(val) && identical(val[[1]], quote(c))) {
-            tables <<- c(tables, as.character(val[-1]))
-          } else if (is.character(val)) {
-            tables <<- c(tables, val)
-          }
-        }
-
-        # analyze tbl queries
-        if (identical(e[[1]], quote(tbl)) && length(e) >= 3) {
-          arg <- e[[3]]
-          if (is.call(arg) && identical(arg[[1]], quote(I))) {
-            tables <<- c(tables, as.character(arg[[2]]))
-          } else if (is.character(arg)) {
-            tables <<- c(tables, as.character(arg))
-          }
-        }
-
-        # analyze postgres_upsert_data function with schema and table parameter
-        if (identical(e[[1]], quote(postgres_upsert_data))) {
-          sc <- args[["schema"]]
-          tb <- args[["table"]]
-          if (is.character(tb) && length(tb) == 1) {
-            if (grepl("\\.", tb)) {
-              tables <<- c(tables, tb)
-            } else if (is.character(sc) && length(sc) == 1) {
-              tables <<- c(tables, paste0(sc, ".", tb))
-            }
-          }
-        }
-
-        # recursion
-        lapply(e, walk_expr)
+      if (!is.call(e)) {
+        return(character(0))
       }
+      found <- character(0)
+      args <- as.list(e)
+
+      # analyze postgres_connect with needed_tables parameter
+      if ("needed_tables" %in% names(args)) {
+        val <- args[["needed_tables"]]
+        if (is.call(val) && identical(val[[1]], quote(c))) {
+          found <- c(found, as.character(val[-1]))
+        } else if (is.character(val)) {
+          found <- c(found, val)
+        }
+      }
+
+      # analyze tbl queries
+      if (identical(e[[1]], quote(tbl)) && length(e) >= 3) {
+        arg <- e[[3]]
+        if (is.call(arg) && identical(arg[[1]], quote(I))) {
+          found <- c(found, as.character(arg[[2]]))
+        } else if (is.character(arg)) {
+          found <- c(found, as.character(arg))
+        }
+      }
+
+      # analyze postgres_upsert_data function with schema and table parameter
+      if (identical(e[[1]], quote(postgres_upsert_data))) {
+        sc <- args[["schema"]]
+        tb <- args[["table"]]
+        if (is.character(tb) && length(tb) == 1) {
+          if (grepl("\\.", tb)) {
+            found <- c(found, tb)
+          } else if (is.character(sc) && length(sc) == 1) {
+            found <- c(found, paste0(sc, ".", tb))
+          }
+        }
+      }
+
+      # recursion
+      c(found, unlist(lapply(e, walk_expr), use.names = FALSE))
     }
-    lapply(exprs, walk_expr)
+    tables <- c(tables, unlist(lapply(exprs, walk_expr), use.names = FALSE))
   }
 
   # regex fallback to collect all "schema.table" strings

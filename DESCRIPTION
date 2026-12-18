@@ -53,6 +53,7 @@ Roxygen: list(markdown = TRUE)
 Suggests:
     testthat (>= 3.2.0),
     bigrquery,
+    dbplyr,
     mockery,
     DT,
     msoc,

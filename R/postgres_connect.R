@@ -313,19 +313,19 @@ postgres_connect <- function(postgres_keys = NULL,
 
 #' Recursively Search for Table Names in a Nested List
 #'
-#' Durchsucht rekursiv ein List-Objekt nach `table_names` und speichert sie global.
+#' Searches a nested list, such as a `lazy_query`, for `table_names` elements at any depth.
 #'
-#' @param x Eine Liste oder ein verschachteltes Objekt aus `lazy_query`.
-#' @return Kein Rückgabewert – füllt globalen `result`-Vektor.
+#' @param x A list or a nested object from `lazy_query`.
+#' @return A list of every `table_names` element found, outer ones first; an empty list when
+#'   there is none.
 #'
 #' @keywords internal
 recursive_search <- function(x) {
-  if (is.list(x)) {
-    if (!is.null(x$table_names)) {
-      result[[length(result) + 1]] <<- x$table_names
-    }
-    lapply(x, recursive_search)
+  if (!is.list(x)) {
+    return(list())
   }
+  found <- if (!is.null(x[["table_names"]])) list(x[["table_names"]]) else list()
+  c(found, do.call(c, lapply(unname(x), recursive_search)))
 }
 
 #' Connect to PostgreSQL with Retry on Password Failure
