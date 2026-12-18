@@ -8,7 +8,7 @@
 #' @export
 get_alternative_debitor <- function(Information_bill_df) {
   # If a new debitor alternative main debitor is passed via the comments
-  if("Debitor"  %in% unique(Information_bill_df$key)) {
+  if ("Debitor"  %in% unique(Information_bill_df$key)) {
     Information_bill_df %>%
       filter(key == "Debitor") %>%
       pivot_wider(id_cols = document_id,
@@ -31,9 +31,9 @@ get_alternative_debitor <- function(Information_bill_df) {
 get_deviating_invoice_recipient <- function(Information_bill_df) {
 
   Information_bill_df <- Information_bill_df %>%
-    mutate(key = str_replace_all(key,"Abweichender","abweichender"))
+    mutate(key = str_replace_all(key, "Abweichender", "abweichender"))
 
-  if("abweichender Rechnungsempfänger" %in% unique(Information_bill_df$key)  ) {
+  if ("abweichender Rechnungsempfänger" %in% unique(Information_bill_df$key)) {
     # If a deviating invoice recipient besided the main debitor is passed via the comments
     Information_bill_df %>%
       filter(key == "abweichender Rechnungsempfänger") %>%
@@ -76,7 +76,7 @@ create_invoice_recipient <- function(df_positions,
 create_document_level_fields <- function(df_positions,
                                          bills_created_from) {
 
-  if (bills_created_from %in% c("invoice","credit_note")) {
+  if (bills_created_from %in% c("invoice", "credit_note")) {
 
     df_positions %>%
       mutate(
@@ -154,5 +154,3 @@ create_header_billing_info_text <- function(df_positions,
       left_join(fields_with_billing_information,
                 by = c("document_id"))
 }
-
-

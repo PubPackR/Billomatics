@@ -120,7 +120,7 @@ revenue_month <-
       dplyr::mutate(Kunde = compress_column(Kunde))
     ### get all the orders in the previous period
     df_past <- df %>%
-      dplyr::filter(time_period %in% previous_period ,
+      dplyr::filter(time_period %in% previous_period,
                     is.finite(revenue))
 
     ## get all the customers that have at least one order that ends in the previous year,so that they are truly recurring
@@ -263,7 +263,7 @@ yearly_nrr_for_month <-
         dplyr::mutate(Kunde = compress_column(Kunde))
     ### get all the orders in the previous period
     df_past <- df %>%
-      dplyr::filter(time_period %in% previous_period ,
+      dplyr::filter(time_period %in% previous_period,
                     is.finite(revenue))
     past_revenue_sum <- sum(df_past$revenue)
 
@@ -315,7 +315,7 @@ yearly_nrr_for_month <-
       lubridate::ceiling_date(lubridate::ymd(current_period, truncated = 2L) + months(11),
                               unit = "months") - lubridate::days(1)
 
-    Months_type = tidyr::expand_grid(
+    Months_type <- tidyr::expand_grid(
       revenue_type = c("recurrent", "recurrent_new", "new", "churned"),
       Month = seq(
         lubridate::ymd(floorPeriod),
@@ -597,4 +597,3 @@ compute_yearly_nrr_month <-
       ~ yearly_nrr_for_month(df, ., . - 1, revenue, focus_company, focus_year)
     )
   }
-

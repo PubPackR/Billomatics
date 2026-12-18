@@ -426,7 +426,7 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
     stop("Die angegebene SSH-Key-Datei existiert nicht: ", ssh_key_path)
   }
 
-  if(is.null(passwd) || length(passwd) == 0 || passwd == "") {
+  if (is.null(passwd) || length(passwd) == 0 || passwd == "") {
     passwd <- getPass("Gib dein Passphrase für den SSH Key ein:")
   }
 
@@ -866,7 +866,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       col_name <- NULL
   }
 
-  sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0,], schema = schema, table_name = table_name, id_col = col_name, generated_cols = meta$generated_columns, data_types = meta$data_types)
+  sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0, ], schema = schema, table_name = table_name, id_col = col_name, generated_cols = meta$generated_columns, data_types = meta$data_types)
   DBI::dbExecute(con, sql)
 
   # Collect metadata
@@ -1495,7 +1495,7 @@ load_view_definitions_to_new_db <- function(view_definitions, con) {
 
     # Bessere Regex: Greife nur den View-Namen zwischen CREATE ... VIEW "schema"."view"
     view_name <- sub('.*?CREATE OR REPLACE VIEW\\s+"([^"]+)"\\."([^"]+)"\\s+AS.*',
-                     '\\1.\\2', view_sql, ignore.case = TRUE)
+                     "\\1.\\2", view_sql, ignore.case = TRUE)
 
     tryCatch({
       DBI::dbExecute(con, view_sql)

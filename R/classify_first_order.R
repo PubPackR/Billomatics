@@ -50,7 +50,7 @@ classify_first_order <- function(df) {
       ),
 
       # Apply classification logic:
-      # - No previous contract (NA) -> Erstauftrag 
+      # - No previous contract (NA) -> Erstauftrag
       # - Gap > 24 months -> Erstauftrag
       # - Gap <= 24 months -> Folgeauftrag
       is_first_order = dplyr::case_when(

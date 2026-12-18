@@ -194,7 +194,7 @@ get_tables_billomat <-
            encryption_key_db = encryption_key_db) {
     billomatics_require("shinymanager", "the encrypted local Billomat database")
     # here I read the whole table with db_name from the billomat db
-   shinymanager::read_db_decrypt(billomatDB, db_table_name,encryption_key_db)
+   shinymanager::read_db_decrypt(billomatDB, db_table_name, encryption_key_db)
   }
 
 #' get_db_2_wide_df
@@ -208,7 +208,7 @@ get_tables_billomat <-
 #' @return the data from the long data frame turned into a wide data frame with all columns of interest
 
 #' @export
-get_db_2_wide_df <- function (db_table_name,
+get_db_2_wide_df <- function(db_table_name,
                               billomatDB = billomatDB,
                               export_csv = FALSE,
                               encryption_key_db = encryption_key_db,
@@ -218,7 +218,7 @@ get_db_2_wide_df <- function (db_table_name,
 
   # read the db that is going to be turned into the df
   df <-
-    get_tables_billomat (db_table_name = db_table_name, billomatDB = billomatDB,encryption_key_db =encryption_key_db) %>%
+    get_tables_billomat (db_table_name = db_table_name, billomatDB = billomatDB, encryption_key_db = encryption_key_db) %>%
     # keep only the rows which have a relevant key
     # dplyr::filter(name %in% get(column_names)) %>%
     # group_by(ids, page, name) %>%
@@ -249,7 +249,7 @@ get_db_2_wide_df <- function (db_table_name,
 #' @export
 write_db2csv <- function(table2process = "invoices",
                          billomatDB = billomatDB,
-                         encryption_key_db=encryption_key_db,
+                         encryption_key_db = encryption_key_db,
                          path_for_export = getwd()) {
   tables <-
     c(
@@ -291,7 +291,7 @@ write_db2csv <- function(table2process = "invoices",
 #' @return the most recent data table
 
 #' @export
-read_most_recent_data <- function(location, filetype = "RDS", name_starts_with = "",sheet = 1) {
+read_most_recent_data <- function(location, filetype = "RDS", name_starts_with = "", sheet = 1) {
 
   # filter on files that starts with the parameter name_starts_with and
   # ends with the filetype
@@ -301,7 +301,7 @@ read_most_recent_data <- function(location, filetype = "RDS", name_starts_with =
   filename <-
 
     # list.files(data_folder, full.names = TRUE, pattern = "*.xlsx") %>%
-    list.files(location, full.names = TRUE, pattern = paste0("*.",filetype)) %>%
+    list.files(location, full.names = TRUE, pattern = paste0("*.", filetype)) %>%
 
     #keep the information about the file
     file.info() %>%
@@ -318,7 +318,7 @@ read_most_recent_data <- function(location, filetype = "RDS", name_starts_with =
   print(paste0("The filetype: ", filetype))
   print(paste0("Last modified file: ", filename))
 
-  if(length(filename)==0){
+  if (length(filename) == 0) {
     print(paste0("No file found that matches your pattern: ", file_pattern))
     print("These are all files in your specified location:")
     print(list.files(path = location), full.names = TRUE)
@@ -357,7 +357,7 @@ read_most_recent_data <- function(location, filetype = "RDS", name_starts_with =
 
 #' @export
 match_invoices_confirmations <- function(invoices_df,
-                                         confirmations_df){
+                                         confirmations_df) {
 
 
   ## this function finds all invoices with their corrections and joins them with their confirmations
@@ -365,16 +365,15 @@ match_invoices_confirmations <- function(invoices_df,
 
   invoice_confirmation_df <- invoices_df %>%
     dplyr::left_join(invoices_df %>%
-                       dplyr::select(id,confirmation_id), by = c("invoice_id" = "id")) %>%
-    dplyr::mutate(confirmation_id = dplyr::coalesce(confirmation_id.x,confirmation_id.y)) %>%
-    dplyr::select(id,confirmation_id,invoice_number)
+                       dplyr::select(id, confirmation_id), by = c("invoice_id" = "id")) %>%
+    dplyr::mutate(confirmation_id = dplyr::coalesce(confirmation_id.x, confirmation_id.y)) %>%
+    dplyr::select(id, confirmation_id, invoice_number)
 
   confirmations_df %>%
-    dplyr::left_join(invoice_confirmation_df, by = c("id"="confirmation_id"),
-              suffix = c("","_invoice")) %>%
+    dplyr::left_join(invoice_confirmation_df, by = c("id" = "confirmation_id"),
+              suffix = c("", "_invoice")) %>%
     dplyr::rename(id_confirmation = id) %>%
-    dplyr::select(id_confirmation,id_invoice,confirmation_number) %>%
+    dplyr::select(id_confirmation, id_invoice, confirmation_number) %>%
     tidyr::drop_na(id_invoice)
 
 }
-

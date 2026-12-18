@@ -35,7 +35,7 @@ rename_product <- function(df) {
       str_detect(string = Produkt, pattern = "Newsletter|Direct Mailing") ~ "Direct Mailing",
       str_detect(string = Produkt, pattern = ".*profil") ~ "Karriereprofil",
       str_detect(string = Produkt, "Sponsorship|Logo|Branding_Berufe|Branding Berufsbilder|Exklusiv-Werbepartnerschaft") ~ "Branding Berufe",
-      is.na(title.article) & any(Produktart =="Video Ads" ) ~ "Video Ads",
+      is.na(title.article) & any(Produktart == "Video Ads") ~ "Video Ads",
       TRUE ~ "Stellenanzeigen"
     ),
     Produkt_short = factor(

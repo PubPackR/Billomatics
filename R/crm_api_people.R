@@ -24,7 +24,7 @@
 #' @return the tibble which contains all information, this can be stored in a single vector or lists
 
 #' @export
-get_central_station_contacts <- function (api_key, pages = "all", person_id = NULL, includes = "all", methods = "all") {
+get_central_station_contacts <- function(api_key, pages = "all", person_id = NULL, includes = "all", methods = "all") {
   # define header
   headers <- c(
     "content-type" = "application/json",
@@ -41,9 +41,9 @@ get_central_station_contacts <- function (api_key, pages = "all", person_id = NU
     # data$person contains the actual person data with nested data frames
     # wrap only multi-value elements in list to create list-columns where needed
     data$person <- lapply(data$person, function(x) {
-      if(is.null(x)) {
+      if (is.null(x)) {
         NA
-      } else if(is.data.frame(x) || is.list(x) || length(x) > 1) {
+      } else if (is.data.frame(x) || is.list(x) || length(x) > 1) {
         list(x)
       } else {
         x
@@ -98,7 +98,7 @@ get_central_station_contacts <- function (api_key, pages = "all", person_id = NU
     data <- jsonlite::fromJSON(httr::content(response, "text"))
 
     # check if the data already exists in "persons" to avoid duplicates
-    if (!identical(data, persons[nrow(persons),])) {
+    if (!identical(data, persons[nrow(persons), ])) {
       # if the data is not yet available then add to persons
       persons <- dplyr::bind_rows(persons, data)
     }

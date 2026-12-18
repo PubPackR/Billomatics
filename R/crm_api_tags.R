@@ -21,7 +21,7 @@
 #' @return the tibble which contains all person_ids with the defined tag, the dates when it was created and updated and the method and account who assigned it
 
 #' @export
-get_central_station_single_tags <- function (api_key, tag_to_export, pages = 1000) {
+get_central_station_single_tags <- function(api_key, tag_to_export, pages = 1000) {
   # if no page number is set then a maximum of 1000 pages will be downloaded
   # the export stops, when not more data is available
   # if pages is set to a specific number, then this number of pages will maximum be downloaded
@@ -58,7 +58,7 @@ get_central_station_single_tags <- function (api_key, tag_to_export, pages = 100
       break
     } else {
       #get correct number of exported data
-      print(paste0("Exported ", ifelse(nrow(data) == 250, i*250, ((i-1)*250+nrow(data))), " tags"))
+      print(paste0("Exported ", ifelse(nrow(data) == 250, i * 250, ((i - 1) * 250 + nrow(data))), " tags"))
       # check if the data already exists in "tag_data" to avoid duplicates
       if (!identical(data, tag_data[nrow(tag_data), ])) {
         # if the data is not yet available then add to tag_data
@@ -94,7 +94,7 @@ get_central_station_single_tags <- function (api_key, tag_to_export, pages = 100
 #' @param headers the header informations you have to send with your request
 #' @param df the dataframe which should include the following fields:
 #' @return Tibble with created tag data (id, name, attachable_id, attachable_type, created_at, etc.) or NULL if no rows processed
-#' 
+#'
 #' @export
 add_crm_tag <- function(headers, df) {
   # Filter by field_type and action
@@ -124,14 +124,14 @@ add_crm_tag <- function(headers, df) {
   # Iterate over every row and collect responses
   all_responses <- tibble::tibble()
 
-  for(p in 1:nrow(df)){
+  for (p in 1:nrow(df)) {
 
     #generate body string with person_id and pool_name
     body_string <- paste0(
         '{
           "tag": {
             "attachable_id": ', df$attachable_id[p], ',
-            "attachable_type": "', df$attachable_type[p],'",
+            "attachable_type": "', df$attachable_type[p], '",
             "name": "', df$field_name[p], '",
             "api_input": true
             }
@@ -209,7 +209,7 @@ remove_crm_tag <- function(headers, df) {
   validate_custom_fields_id(df)
 
   # iterate over every row in to_remove and generate DELETE Request
-  for(r in 1:nrow(df)){
+  for (r in 1:nrow(df)) {
     url <- build_crm_delete_url(
       df$attachable_type[r],
       df$attachable_id[r],

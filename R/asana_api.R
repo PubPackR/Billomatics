@@ -269,7 +269,7 @@ get_asana_task_templates <- function(project_id, asana_token, logger) {
       GET(
         url,
         query = queryString,
-        add_headers('Authorization' = paste('Bearer', asana_token)),
+        add_headers("Authorization" = paste("Bearer", asana_token)),
         content_type("application/json"),
         accept("application/json")
       )
@@ -1448,4 +1448,3 @@ move_asana_task_to_section <- function(task_id, section_id, api_token, logger) {
     return(FALSE)
   }
 }
-

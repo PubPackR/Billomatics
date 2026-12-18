@@ -114,9 +114,9 @@ job_is_running <- function(con, job_name) {
     ",
     params = list(job_name)
   )
-  
+
   if (nrow(last_event) == 0) return(FALSE)
-  
+
   last_event$action %in% c("start", "heartbeat")
 }
 
@@ -150,9 +150,9 @@ job_last_run <- function(con, job_name) {
     ",
     params = list(job_name)
   )
-  
+
   if (nrow(last_end) == 0) return(NA)
-  
+
   last_end$executed_at
 }
 
@@ -618,4 +618,3 @@ run_data_job <- function(con, job_function, job_name = NULL, poll_interval = 5, 
     request_id = request_id
   ))
 }
-

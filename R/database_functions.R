@@ -702,6 +702,3 @@ extract_all_table_names <- function(x) {
              setdiff("name"))
   }
 }
-
-
-

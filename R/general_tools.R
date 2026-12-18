@@ -13,10 +13,10 @@
 generate_password <- function(length = 10) {
 
   # Define the character sets
-  lowercase <- sample(setdiff(letters, c('i', 'j', 'o')), length, replace = TRUE)
-  uppercase <- sample(setdiff(LETTERS, c('I', 'J', 'O')), length, replace = TRUE)
+  lowercase <- sample(setdiff(letters, c("i", "j", "o")), length, replace = TRUE)
+  uppercase <- sample(setdiff(LETTERS, c("I", "J", "O")), length, replace = TRUE)
   numbers <- sample(1:9, length, replace = TRUE)
-  special_characters <- sample(c('!', '@', '#', '$', '%', '&', '*', '(', ')', '-', '_', '=', '+', '|', '<', '>', '?', '/'), length, replace = TRUE)
+  special_characters <- sample(c("!", "@", "#", "$", "%", "&", "*", "(", ")", "-", "_", "=", "+", "|", "<", ">", "?", "/"), length, replace = TRUE)
 
   # Combine the character sets
   all_characters <- c(lowercase, uppercase, numbers, special_characters)
@@ -25,10 +25,10 @@ generate_password <- function(length = 10) {
   password <- sample(all_characters, length, replace = FALSE)
 
   # Ensure the password contains at least one character from each set
-  password[1] <- sample(setdiff(letters, c('i', 'j', 'o')), 1)
-  password[2] <- sample(setdiff(LETTERS, c('I', 'J', 'O')), 1)
+  password[1] <- sample(setdiff(letters, c("i", "j", "o")), 1)
+  password[2] <- sample(setdiff(LETTERS, c("I", "J", "O")), 1)
   password[3] <- sample(1:9, 1)
-  password[4] <- sample(c('!', '@', '#', '$', '%', '&', '*', '(', ')', '-', '_', '=', '+', '|', '<', '>', '?', '/'), 1)
+  password[4] <- sample(c("!", "@", "#", "$", "%", "&", "*", "(", ")", "-", "_", "=", "+", "|", "<", ">", "?", "/"), 1)
 
   # Shuffle the password to randomize it again
   password <- sample(password, length)
@@ -152,7 +152,7 @@ replace_internal_ids_with_external <- function(internal_table, internal_id_colum
   # Handles potential `.y` suffix if external_id_column is also present in internal_table
   # and if it was the same as internal_id_column after the join.
   # This part of the logic implies a specific column naming conflict resolution after left_join.
-  if(internal_id_column == external_id_column) {
+  if (internal_id_column == external_id_column) {
     external_id_column <- paste0(external_id_column, ".y")
   }
 

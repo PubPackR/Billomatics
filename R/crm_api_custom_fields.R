@@ -146,13 +146,13 @@ add_crm_custom_fields <- function(headers, df) {
   # Iterate over every row and collect responses
   all_responses <- tibble::tibble()
 
-  for(a in 1:nrow(df)){
+  for (a in 1:nrow(df)) {
 
     #generate body string with person_id and pool_name
     body_string <- paste0(
         '{
           "custom_field": {
-              "attachable_type": "', df$attachable_type_string[a],'",
+              "attachable_type": "', df$attachable_type_string[a], '",
               "attachable_id": ', df$attachable_id[a], ',
               "custom_fields_type_id": ', df$field_name[a], ',
               "name": "', df$value[a], '",
@@ -163,7 +163,7 @@ add_crm_custom_fields <- function(headers, df) {
 
     # execute post request with predefined header and body
     response <- crm_POST(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[a], "/", df$attachable_id[a],"/custom_fields"),
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[a], "/", df$attachable_id[a], "/custom_fields"),
       headers,
       body_string,
       "raw"
@@ -292,7 +292,7 @@ update_crm_custom_fields <- function(headers, df) {
   validate_custom_fields_id(df)
   validate_value(df)
 
-  for(u in 1:nrow(df)){
+  for (u in 1:nrow(df)) {
 
     # Generate body string for update
     body_string <- paste0(
@@ -306,7 +306,7 @@ update_crm_custom_fields <- function(headers, df) {
 
     # Execute PUT request with predefined header and body
     response <- crm_PUT(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[u], "/", df$attachable_id[u],"/custom_fields/", df$custom_fields_id[u]),
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[u], "/", df$attachable_id[u], "/custom_fields/", df$custom_fields_id[u]),
       headers,
       body_string,
       "raw"

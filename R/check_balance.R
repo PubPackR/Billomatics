@@ -12,8 +12,8 @@ set_label_invoice <- function(invoices_checked_df,
 
   invoice_draft_df %>%
     ## add the checked to the label
-    mutate(label = if_else(id %in% invoices_checked_df$id & !str_detect(label,"/ checked"), paste(label,"/ checked"),
-                           stringr::str_remove_all(label,"\\/ checked")),
+    mutate(label = if_else(id %in% invoices_checked_df$id & !str_detect(label, "/ checked"), paste(label, "/ checked"),
+                           stringr::str_remove_all(label, "\\/ checked")),
            is_checked = id %in% invoices_checked_df$id)
 
 }
@@ -56,7 +56,7 @@ put_invoice_value <- function(billomat_api_key, invoice_draft_df, field) {
 
     print(paste("Der Statuscode:", response[["status_code"]]))
 
-    if(response[["status_code"]] != 200){
+    if (response[["status_code"]] != 200) {
       print(content[["errors"]])
     }
   }

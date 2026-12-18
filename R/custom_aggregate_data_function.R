@@ -21,7 +21,7 @@ custom_aggregate_data <- function(df,
                                   Start_Date,
                                   End_Date,
                                   turn2wide = FALSE,
-                                  aggregate_function ="sum",
+                                  aggregate_function = "sum",
                                   dependent_variable = "MonthlyRevenue") {
 
   if (aggregate_function == "sum") {
@@ -49,7 +49,7 @@ custom_aggregate_data <- function(df,
         return(df)
     }
   }
-  else if (aggregate_function  == "count"){
+  else if (aggregate_function  == "count") {
     df <- df %>%
       # group the data by month and categories, use floor_date to always use first of month for further processing
       group_by(Monat = floor_date(get(Monat), unit = "months"),

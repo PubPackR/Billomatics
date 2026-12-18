@@ -20,7 +20,7 @@
 #' @return the tibble which contains all information of every member at the cal_events
 
 #' @export
-get_central_station_cal_events <- function (api_key, pages = 1000) {
+get_central_station_cal_events <- function(api_key, pages = 1000) {
   # if no page number is set then a maximum of 1000 pages will be downloaded
   # the export stops, when not more data is available
   # if pages is set to a specific number, then this number of pages will maximum be downloaded
@@ -57,7 +57,7 @@ get_central_station_cal_events <- function (api_key, pages = 1000) {
       break
     } else {
       #get correct number of exported data
-      print(paste0("Exported ", ifelse(nrow(data) == 250, i*250, ((i-1)*250+nrow(data))), " cal_events"))
+      print(paste0("Exported ", ifelse(nrow(data) == 250, i * 250, ((i - 1) * 250 + nrow(data))), " cal_events"))
       # check if the data already exists in "cal_events" to avoid duplicates
       if (!identical(data, cal_events[nrow(cal_events), ])) {
         # if the data is not yet available then add to cal_events
@@ -75,6 +75,6 @@ get_central_station_cal_events <- function (api_key, pages = 1000) {
   # unnest people and export every participant for every cal event
   cal_events <- cal_events %>%
     tidyr::unnest(cal_event) %>%
-    tidyr::unnest("people",names_sep = "_") %>%
+    tidyr::unnest("people", names_sep = "_") %>%
     dplyr::select(id, attachable_id, name, location, description, created_at, updated_at, starts_at, ends_at, people_id, updated_by_user_id)
 }

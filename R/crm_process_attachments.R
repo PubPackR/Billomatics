@@ -89,7 +89,7 @@ matching_table_AB_AN <- function(confirmations_billomat, offers_billomat) {
 #' }
 #'
 #' @export
-matching_ABs_Billomat_CRM <- function(attachments, confirmations_billomat, offers_billomat, simplified_protocols){
+matching_ABs_Billomat_CRM <- function(attachments, confirmations_billomat, offers_billomat, simplified_protocols) {
 
   # get confirmation for every offer
   match_ab_an_numbers <- matching_table_AB_AN(confirmations_billomat, offers_billomat)
@@ -120,7 +120,7 @@ matching_ABs_Billomat_CRM <- function(attachments, confirmations_billomat, offer
 #' @return enriched crm_ABs_Offers with start and end of campaign
 #'
 #' @export
-enrich_offers_ABs_with_start_end <- function(crm_ABs_Offers, latest_rev_per_mensem){
+enrich_offers_ABs_with_start_end <- function(crm_ABs_Offers, latest_rev_per_mensem) {
   latest_rev_per_mensem_matchable <- latest_rev_per_mensem %>%
     group_by(confirmation_number) %>%
     summarise(StartDate = last(StartDate),
@@ -161,7 +161,7 @@ prepare_companies_crm <- function(companies_crm) {
 #' @return df with all offers and ABs from the CRM Feed
 #'
 #' @export
-get_expanded_AB_AN_from_CRM <- function(confirmations_billomat, offers_billomat, attachments, simplified_protocols, companies){
+get_expanded_AB_AN_from_CRM <- function(confirmations_billomat, offers_billomat, attachments, simplified_protocols, companies) {
 
   confirmations_billomat_non_cancelled <- confirmations_billomat %>%
     filter(status != "CANCELED" & status != "DRAFT")
