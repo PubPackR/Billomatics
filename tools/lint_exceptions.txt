@@ -3,12 +3,8 @@
 # "<rule> <count>" (lintr 3.4.0). A count above its line fails a pull request, and so does
 # one below it until the line is lowered, so the list only shrinks.
 # Asana: https://app.asana.com/0/0/1221294187671222/f
-as_date_tz_linter 1
 library_placement_linter 1
-pipe_consistency_linter 4
-pipe_continuation_linter 5
 roxygen_linter 17
 seq_linter 35
 silent_error_handler_linter 12
 superassignment_linter 12
-vector_logic_linter 1

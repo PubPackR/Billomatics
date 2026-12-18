@@ -139,7 +139,7 @@ fetch_header_httr2 <- function(content = c("articles",
                                billomatApiKey = billomatApiKey,
                                billomatID = billomatID) {
 
-  req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) |>
+  req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) %>%
     httr2::req_headers(`X-BillomatApiKey` = billomatApiKey) %>%
     httr2::req_url_path_append(content) %>%
     httr2::req_url_query(page = 1, per_page = 1)
@@ -298,7 +298,7 @@ fetch_all_entries <- function(billomatID, content, billomatApiKey, per_page = 10
 
   # get the header to see the max pages
 
-  req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) |>
+  req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) %>%
     httr2::req_headers(`X-BillomatApiKey` = keys$billomat[2]) %>%
     httr2::req_url_path_append(content)
   response <- req %>% httr2::req_perform()
@@ -320,16 +320,16 @@ fetch_all_entries <- function(billomatID, content, billomatApiKey, per_page = 10
 
   for (page in (1:max_page)) {
     print(paste0(page, " of ", max_page))
-    req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) |>
+    req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) %>%
       httr2::req_headers(`X-BillomatApiKey` = billomatApiKey,
-                         `Accept` = "xml") |>
-      httr2::req_url_path_append(content) |>
+                         `Accept` = "xml") %>%
+      httr2::req_url_path_append(content) %>%
       httr2::req_url_query(page = page, per_page = per_page) # Pagination params
 
 
     #  Perform the request and parse the response
-    resp <- req |>
-      httr2::req_perform() |>
+    resp <- req %>%
+      httr2::req_perform() %>%
       httr2::resp_body_xml()
 
     # Optionally inspect as a list
@@ -482,7 +482,8 @@ set_status_endpoint <- function(df,
         complete = list(
           template_id = structure(list(df$template_id[i]))
         )
-      ) %>% xml2::as_xml_document(.) %>%
+      ) %>%
+        xml2::as_xml_document(.) %>%
         # create a string from the xml
         paste0(.)
       # turn the list into an xml
@@ -1052,7 +1053,8 @@ post_single_invoice <-
         reduction = structure(list(reduction)),
         note = structure(list(note))
       )
-    ) %>% xml2::as_xml_document(.) %>%
+    ) %>%
+      xml2::as_xml_document(.) %>%
       # create a string from the xml
       paste0(.)
     # turn the list into an xml
@@ -1172,7 +1174,8 @@ post_single_invoice_item <- function(df_items,
         df_items$reduction
       ))
     )
-  ) %>% xml2::as_xml_document(.) %>%
+  ) %>%
+    xml2::as_xml_document(.) %>%
     # create a string from the xml
     paste0(.)
   # turn the list into an xml

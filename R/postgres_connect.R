@@ -747,7 +747,8 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     status <- as.integer(parts[2])
 
     # Fehlerbehandlung
-    if (status != 0 || (grepl("error", data_part, ignore.case = TRUE) & grepl("^ERROR:", output, ignore.case = TRUE))) {
+    if (status != 0 ||
+          (grepl("error", data_part, ignore.case = TRUE) && grepl("^ERROR:", output, ignore.case = TRUE))) {
       error_msg <- if (grepl("error", data_part, ignore.case = TRUE)) data_part else "Unbekannter Fehler"
       message(sprintf("❌ Fehler bei Chunk %d: %s", chunk_num, error_msg))
       return(NULL)
@@ -2063,7 +2064,8 @@ apply_column_types <- function(df, type_info) {
           "%Y-%m-%d %H:%M:%S",
           "%Y-%m-%dT%H:%M:%S"
         )),
-        "date" = as.Date(raw_values),
+        # psql sends a date as "YYYY-MM-DD" text (an empty table gives an all-NA column): tz has no effect
+        "date" = as.Date(raw_values), # nolint: as_date_tz_linter.
         "time" = hms::as_hms(raw_values),
         "time without time zone" = hms::as_hms(raw_values),
         "timetz" = hms::as_hms(raw_values),

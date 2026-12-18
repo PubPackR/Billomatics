@@ -90,7 +90,7 @@ split_contract_into_days_per_month <-
       Month = all_months,
       #Months_running = months_running,
       ContractDaysInMonth = all_days_in_month,
-    ) |>
+    ) %>%
       dplyr::filter(ContractDaysInMonth > 0)
   }
 
@@ -410,7 +410,8 @@ yearly_nrr_for_month <-
     recurring_new <- df_current %>%
       dplyr::distinct(Kunde, revenue_type) %>%
       dplyr::filter(revenue_type == "recurrent_new") %>%
-      dplyr::pull(Kunde) %>% .[!(. %in% recurring)]
+      dplyr::pull(Kunde) %>%
+      .[!(. %in% recurring)]
 
     new <- df_current$Kunde[!df_current$Kunde %in% df_past$Kunde]
     churned <- df_past$Kunde[!df_past$Kunde %in% df_current$Kunde]
@@ -439,8 +440,9 @@ yearly_nrr_for_month <-
           yearly_revenue_previous,
           yearly_revenue_current
         )
-    ) %>% dplyr::rename(previous_revenue = yearly_revenue_previous,
-                        current_revenue = yearly_revenue_current) %>%
+    ) %>%
+      dplyr::rename(previous_revenue = yearly_revenue_previous,
+                    current_revenue = yearly_revenue_current) %>%
       tidyr::pivot_wider(
         names_from = revenue_type,
         values_from = c(previous_revenue, current_revenue)
