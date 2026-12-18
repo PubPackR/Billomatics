@@ -114,8 +114,12 @@ get_extracted_information <- function(df, field) {
         )
       )
   }
+  # map_dfr() over no rows gives a tibble without a note column, which unnest() cannot take
+  if (nrow(df) == 0) {
+    return(tibble(id = df$id, note = character()))
+  }
   purrr::map_dfr(
-    1:nrow(df),
+    seq_len(nrow(df)),
     ~ extract_note(df[., ], field = field),
     .progress = TRUE
   ) %>%

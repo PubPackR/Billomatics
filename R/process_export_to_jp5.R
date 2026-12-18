@@ -39,7 +39,8 @@ aggregate_export_jp5 <- function(tmp_folder = "../../base-data/PMI/export/tmp/",
   }
 
   if (nrow(files > 0)) {
-    files_combined <- purrr::map(1:nrow(files), ~ aggregate_files(tmp_folder, name_starts_with = files$filename[.])) %>%
+    files_combined <- purrr::map(seq_len(nrow(files)),
+                                 ~ aggregate_files(tmp_folder, name_starts_with = files$filename[.])) %>%
       purrr::list_rbind() %>%
       group_by(Belegnummer_documentno, Position, Auftragsart_order_type) %>%
       mutate(Nummer = row_number(),

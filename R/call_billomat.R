@@ -390,7 +390,7 @@ retrieve_and_store_db <- function(content,
   # now I have the whole result from the get call in one big list of lists
   # i now need to turn this list into a tibble but keep the
   # first I extract the xml body as a list
-  data_db <- purrr::map_df(1:length(data), ~ extract_xml(data, list_num = .), progress = TRUE, .id = "page")
+  data_db <- purrr::map_df(seq_along(data), ~ extract_xml(data, list_num = .), progress = TRUE, .id = "page")
   data_db$downloaded <- as.character(lubridate::as_datetime((lubridate::now())))
   # create a function to save the respective content
   content <- stringr::str_replace_all(pattern = c("-" = "_",
@@ -527,7 +527,7 @@ set_status_endpoint <- function(df,
 #' @return the call returns a tibble
 #' @export
 create_contacts_tibble <- function(df_list) {
-  purrr::map(1:length(df_list), function(.) {
+  purrr::map(seq_along(df_list), function(.) {
 
     contact_data <- df_list[[.]]  # Safely access contact data
 
@@ -593,7 +593,7 @@ create_contacts_tibble <- function(df_list) {
 #' @export
 convert_list_to_tibble <- function(df_list) {
   ## take the list and get each individual entry
-  purrr::map(1:length(df_list), function(.x) {
+  purrr::map(seq_along(df_list), function(.x) {
     ## only get the entry
     one_list_entry <- df_list[[.x]]  # Safely access data
     ## get all the names in this entry
@@ -752,7 +752,7 @@ create_entries_for_page <- function(entry_as_xml) {
   # this function takes all entries on a page and creates one large table binding individual entries
   all_entries_this_page <-
     purrr::map_dfr(
-      1:length(entry_as_xml),
+      seq_along(entry_as_xml),
       ~ extract_single_entry_client_properties(entry_as_xml[.])
     )
   return(all_entries_this_page)
@@ -767,7 +767,7 @@ create_entries_for_page <- function(entry_as_xml) {
 #' @export
 create_entries_for_all_pages <- function(data) {
 
-  purrr::map_dfr(1:length(data), ~ create_entries_for_page(xml2::as_list(data[[.]]$body)[[1]]))
+  purrr::map_dfr(seq_along(data), ~ create_entries_for_page(xml2::as_list(data[[.]]$body)[[1]]))
 }
 
 
@@ -1110,7 +1110,7 @@ post_all_invoices <- function(confirmations2post,
                               billomatID,
                               billomatApiKey) {
   purrr::map_dfr(
-    1:nrow(confirmations2post),
+    seq_len(nrow(confirmations2post)),
     ~ post_single_invoice(
       billomatID = billomatID,
       billomatApiKey = billomatApiKey,
@@ -1250,7 +1250,7 @@ post_all_invoice_items <- function(df_items,
       )
 
     # iterate over all positions to create each individual invoice item
-    for (item in 1:length(invoice_items$position)) {
+    for (item in seq_along(invoice_items$position)) {
       # item = 1
       post_single_invoice_item(df = invoice_items[item, ],
                                billomatApiKey,

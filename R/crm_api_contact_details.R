@@ -56,7 +56,7 @@ add_contact_details <- function(headers, df) {
     mutate(attachable_type_string = transform_attachable_type(attachable_type))
 
   # iterate over every row in imported data frame
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     # generate body string with contact detail data
     body_string <- paste0(
       '{
@@ -127,7 +127,7 @@ remove_contact_details <- function(headers, df) {
   validate_custom_fields_id(df)
 
   # iterate over every row and generate DELETE Request
-  for (r in 1:nrow(df)) {
+  for (r in seq_len(nrow(df))) {
     url <- build_crm_delete_url(
       df$attachable_type[r],
       df$attachable_id[r],
@@ -170,7 +170,7 @@ get_crm_contact_details <- function(headers, df) {
   all_results <- tibble::tibble()
 
   # Iterate over every row
-  for (p in 1:nrow(df)) {
+  for (p in seq_len(nrow(df))) {
     attachable_id <- df$attachable_id[p]
     attachable_type <- df$attachable_type[p]
 

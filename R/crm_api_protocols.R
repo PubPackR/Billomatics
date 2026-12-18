@@ -71,7 +71,7 @@ get_central_station_protocols <- function(api_key, filter_by = FALSE, filter_vec
       }
     }
   } else {
-    for (i in 1:length(filter_vector)) {
+    for (i in seq_along(filter_vector)) {
       for (page in 1:pages) {
         should_continue <- tryCatch({
           response <- crm_GET2(
@@ -136,7 +136,7 @@ get_central_station_attachments <- function(api_key, protocols_vector) {
   # create an data.frame for attachments
   attachments <- tidyr::tibble()
 
-  for (i in 1:length(protocols_vector)) {
+  for (i in seq_along(protocols_vector)) {
     tryCatch({
       response <- crm_GET2(
         paste0(

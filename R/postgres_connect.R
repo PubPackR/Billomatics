@@ -1652,7 +1652,7 @@ load_functions_to_new_db <- function(function_string, con, verbose = FALSE) {
   loaded_count <- 0
   error_count <- 0
 
-  for (i in 1:nrow(functions_df)) {
+  for (i in seq_len(nrow(functions_df))) {
     # Hole die Funktionsdefinition
     function_name <- trimws(functions_df$function_name[i])
 

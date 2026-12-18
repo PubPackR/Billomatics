@@ -39,7 +39,7 @@ put_invoice_value <- function(billomat_api_key, invoice_draft_df, field) {
 
   field_text <- invoice_draft_df[[field]]
 
-  for (i in 1:nrow(invoice_draft_df)) {
+  for (i in seq_len(nrow(invoice_draft_df))) {
 
     api_endpoint <- paste0("https://", billomat_id, ".billomat.net/api/invoices/", entity_id[i])
 
