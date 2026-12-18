@@ -394,9 +394,8 @@ retrieve_and_store_db <- function(content,
   content <- stringr::str_replace_all(pattern = c("-" = "_",
                                          "`" = ""), string = content)
   # delete the table if it exists
-  if (DBI::dbExistsTable(billomatDB, name = content))
-    {
-  DBI::dbRemoveTable(billomatDB, name = content)
+  if (DBI::dbExistsTable(billomatDB, name = content)) {
+    DBI::dbRemoveTable(billomatDB, name = content)
   }
 
   # write the new tables
@@ -632,8 +631,7 @@ create_new_database <- function(billomatDB, content, data_db, keys_db) {
   # Checked before the table is dropped, so a missing package cannot leave the
   # database without the table.
   billomatics_require("shinymanager", "the encrypted local Billomat database")
-  if (DBI::dbExistsTable(billomatDB, name = content))
-  {
+  if (DBI::dbExistsTable(billomatDB, name = content)) {
     DBI::dbRemoveTable(billomatDB, name = content)
     print(paste("deleted old db:", content))
   }

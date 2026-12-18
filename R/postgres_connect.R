@@ -95,9 +95,7 @@ postgres_connect <- function(postgres_keys = NULL,
     interactive()
   }
 
-  if (!is_interactive)
-
-  { # Server Modus
+  if (!is_interactive) { # Server Modus
 
     message("ℹ️ Server-Modus erkannt - Gebe nur Connection zurück")
     if (is.null(con)) { # Wenn keine Connection übergeben wird, dann erstelle eine neue
@@ -110,11 +108,7 @@ postgres_connect <- function(postgres_keys = NULL,
     message("ℹ️ Server-Modus erkannt und bestehende Connection übergeben. Gebe diese zurück.")
     return(con)
 
-  }
-
-  else
-
-  { # Interaktiver Modus
+  } else { # Interaktiver Modus
 
     message("ℹ️ Interaktiver Modus erkannt – verbinde mit lokaler PostgreSQL-Datenbank")
     if (is.null(con)) { # Wenn keine Connection übergeben wird, dann erstelle eine neue
@@ -548,7 +542,9 @@ postgres_pull_production_tables <- function(table = NULL,
 
     tables_data <- load_postgres_table_via_ssh(table, ssh_session, ssh_key_path = ssh_key_path, preset_ssh_key = ssh_session[[2]], chunk_size = chunk_size, verbose = verbose)
     ssh_session <- tables_data$ssh_session
-    if (is.null(tables_data)) { return(ssh_session[[2]]) }
+    if (is.null(tables_data)) {
+      return(ssh_session[[2]])
+    }
 
     # Ziel: lokale PostgreSQL
     # message("💾 Lade lokale PostgreSQL-Datenbank...")

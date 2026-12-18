@@ -43,13 +43,11 @@ custom_aggregate_data <- function(df,
         rowwise() %>%
         # add column "Summe" to table
         mutate(Summe = sum(c_across(1:length(unique(df$Produkt))), na.rm = TRUE))
+    } else {
+      # return data.frame without pivoting
+      return(df)
     }
-    # return data.frame without pivoting
-    else {
-        return(df)
-    }
-  }
-  else if (aggregate_function  == "count") {
+  } else if (aggregate_function  == "count") {
     df <- df %>%
       # group the data by month and categories, use floor_date to always use first of month for further processing
       group_by(Monat = floor_date(get(Monat), unit = "months"),
@@ -68,14 +66,12 @@ custom_aggregate_data <- function(df,
         rowwise() %>%
         # add column "Summe" to table
         mutate(Summe = sum(c_across(1:length(unique(df$Produkt))), na.rm = TRUE))
-    }
-    # return data.frame without pivoting
-    else {
+    } else {
+      # return data.frame without pivoting
       return(df)
     }
-  }
-  # error handling: wrong aggregate_function
-  else {
+  } else {
+    # error handling: wrong aggregate_function
     stop("Not a aggregate_function, select sum or count")
   }
 }

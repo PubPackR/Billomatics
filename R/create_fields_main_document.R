@@ -15,10 +15,11 @@ get_alternative_debitor <- function(Information_bill_df) {
                   values_from = value,
                   values_fn = function(x) unique(x),
                   names_from = key) %>%
-      mutate(Debitor = as.numeric(Debitor)) } else {
-        tibble(Debitor = as.numeric(NA),
-               document_id = as.numeric(NA))
-      }
+      mutate(Debitor = as.numeric(Debitor))
+  } else {
+    tibble(Debitor = as.numeric(NA),
+           document_id = as.numeric(NA))
+  }
 }
 
 

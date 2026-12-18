@@ -162,7 +162,7 @@ revenue_month <-
         Kunde,
         Auftragseingang = lubridate::floor_date(Auftragsdatum, unit = "month")
       ) %>%
-      dplyr::summarise (current_revenue_sum = sum(revenue),
+      dplyr::summarise(current_revenue_sum = sum(revenue),
                         .groups = "drop")
 
     ## calculate revenue streams
@@ -521,12 +521,11 @@ yearly_nrr_for_month <-
     if (focus_year) {
       if (focus_company) {
         return(aggregated_companies)
-      }
-      else {
-        return (aggregated_kpi)
+      } else {
+        return(aggregated_kpi)
       }
     } else {
-      return (aggregated_month)
+      return(aggregated_month)
     }
   }
 #' compute_yearly_nrr_month
@@ -579,8 +578,7 @@ compute_yearly_nrr_month <-
       df <- df %>%
         dplyr::filter(Kunde %in% sample_customers)
 
-    }
-    else {
+    } else {
       df <- df %>%
         dplyr::mutate(
         time_period = lubridate::year(Month),
