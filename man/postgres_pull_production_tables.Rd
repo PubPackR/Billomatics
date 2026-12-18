@@ -21,11 +21,14 @@ postgres_pull_production_tables(
 
 \item{local_con}{A live DBI connection to the local target database. Must be provided if \code{load_in_memory = FALSE}.}
 
-\item{ssh_key_path}{File path to the private SSH key used to connect to the production environment. If \code{NULL}, a default path is assumed.}
+\item{ssh_key_path}{File path to the private SSH key used to connect to the production environment. If \code{NULL}, a
+default path is assumed.}
 
-\item{load_in_memory}{Logical. If \code{TRUE}, data is kept in memory (e.g. for testing or lightweight workflows). Not yet implemented.}
+\item{load_in_memory}{Logical. If \code{TRUE}, data is kept in memory (e.g. for testing or lightweight workflows). Not yet
+implemented.}
 
-\item{load_functions_to_db}{Logical. If \code{TRUE} (default), all PostgreSQL functions from the remote DB are imported into the local DB.}
+\item{load_functions_to_db}{Logical. If \code{TRUE} (default), all PostgreSQL functions from the remote DB are imported
+into the local DB.}
 
 \item{preset_ssh_key}{Optional string name to select from preconfigured SSH key paths (e.g. \code{"ci"}).}
 

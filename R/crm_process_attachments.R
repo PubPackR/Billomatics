@@ -57,9 +57,9 @@ extract_offers_and_abs_from_crm <- function(attachments) {
 #' @export
 matching_table_AB_AN <- function(confirmations_billomat, offers_billomat) {
   confirmations_billomat <- confirmations_billomat %>%
-      select(confirmation_number, offer_id) %>%
-      na.omit() %>%
-      distinct()
+    select(confirmation_number, offer_id) %>%
+    na.omit() %>%
+    distinct()
 
   match_ab_an_numbers <- offers_billomat %>%
     select(id, offer_number) %>%
@@ -89,7 +89,7 @@ matching_table_AB_AN <- function(confirmations_billomat, offers_billomat) {
 #' }
 #'
 #' @export
-matching_ABs_Billomat_CRM <- function(attachments, confirmations_billomat, offers_billomat, simplified_protocols){
+matching_ABs_Billomat_CRM <- function(attachments, confirmations_billomat, offers_billomat, simplified_protocols) {
 
   # get confirmation for every offer
   match_ab_an_numbers <- matching_table_AB_AN(confirmations_billomat, offers_billomat)
@@ -108,7 +108,11 @@ matching_ABs_Billomat_CRM <- function(attachments, confirmations_billomat, offer
     arrange(type) %>%
     rename(attachable_id = attachment_attachable_id) %>%
     filter(!is.na(document_number)) %>%
-    left_join(simplified_protocols %>%  distinct(person_ids, id) %>% rename(person_id = person_ids) %>% mutate(id = as.integer(id)), by = c("attachable_id" = "id"), relationship = "many-to-many")
+    left_join(simplified_protocols %>%
+                distinct(person_ids, id) %>%
+                rename(person_id = person_ids) %>%
+                mutate(id = as.integer(id)),
+              by = c("attachable_id" = "id"), relationship = "many-to-many")
 }
 
 ###############################################################################-
@@ -120,7 +124,7 @@ matching_ABs_Billomat_CRM <- function(attachments, confirmations_billomat, offer
 #' @return enriched crm_ABs_Offers with start and end of campaign
 #'
 #' @export
-enrich_offers_ABs_with_start_end <- function(crm_ABs_Offers, latest_rev_per_mensem){
+enrich_offers_ABs_with_start_end <- function(crm_ABs_Offers, latest_rev_per_mensem) {
   latest_rev_per_mensem_matchable <- latest_rev_per_mensem %>%
     group_by(confirmation_number) %>%
     summarise(StartDate = last(StartDate),
@@ -161,7 +165,8 @@ prepare_companies_crm <- function(companies_crm) {
 #' @return df with all offers and ABs from the CRM Feed
 #'
 #' @export
-get_expanded_AB_AN_from_CRM <- function(confirmations_billomat, offers_billomat, attachments, simplified_protocols, companies){
+get_expanded_AB_AN_from_CRM <- function(confirmations_billomat, offers_billomat, attachments, simplified_protocols,
+                                        companies) {
 
   confirmations_billomat_non_cancelled <- confirmations_billomat %>%
     filter(status != "CANCELED" & status != "DRAFT")
@@ -213,6 +218,8 @@ get_expanded_AB_AN_from_CRM <- function(confirmations_billomat, offers_billomat,
       relationship = "many-to-many"
     ) %>%
     distinct() %>%
-    mutate(confirmation_number = ifelse(confirmation_number %in% confirmations_billomat_non_cancelled$confirmation_number, confirmation_number, NA)) %>%
+    mutate(confirmation_number = ifelse(
+      confirmation_number %in% confirmations_billomat_non_cancelled$confirmation_number, confirmation_number, NA
+    )) %>%
     filter(!(is.na(confirmation_number) & is.na(offer_number)))
 }

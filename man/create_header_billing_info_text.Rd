@@ -15,5 +15,6 @@ create_header_billing_info_text(df_positions, df_information_bill)
 The function returns the information added to the fields and shortened to 50 characters
 }
 \description{
-this function uses are table with all fields for billing information and creates a wide table to show it on the billing doc
+this function uses are table with all fields for billing information and creates a wide table to show it on the
+billing doc
 }

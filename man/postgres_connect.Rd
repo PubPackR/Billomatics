@@ -36,13 +36,15 @@ Required fields: \code{password}, \code{user}, \code{dbname}, \code{host}, \code
 
 \item{con}{An existing PostgreSQL connection object. If \code{NULL}, a new connection will be established.}
 
-\item{update_local_tables}{Logical. If \code{TRUE}, tables are intelligently updated: only tables with an \code{updated_at} column
+\item{update_local_tables}{Logical. If \code{TRUE}, tables are intelligently updated: only tables with an \code{updated_at}
+column
 are checked, and updates occur only when max(updated_at) on server > local or row count differs.
 If \code{FALSE} (default), only missing local tables will be downloaded.}
 
 \item{ssh_key_path}{Path to the SSH key used to access the production database.}
 
-\item{local_dbname, }{local_host, local_port, local_user, local_pw Parameters for configuring the local database connection.}
+\item{local_dbname, }{local_host, local_port, local_user, local_pw Parameters for configuring the local database
+connection.}
 
 \item{load_in_memory}{Logical. Currently not used. Default is \code{FALSE}.}
 
@@ -60,8 +62,10 @@ Kept so existing calls keep working.}
 
 \item{path_to_user_db}{Character. No longer used, as \code{path_to_keys_db}.}
 
-\item{force_interactive}{Logical. If \code{TRUE}, forces interactive mode (local database connection) even if \code{interactive()} returns \code{FALSE}.
-If \code{FALSE}, forces non-interactive mode (production database connection). If \code{NULL} (default), uses the result of \code{interactive()}.}
+\item{force_interactive}{Logical. If \code{TRUE}, forces interactive mode (local database connection) even if
+\code{interactive()} returns \code{FALSE}.
+If \code{FALSE}, forces non-interactive mode (production database connection). If \code{NULL} (default), uses the result
+of \code{interactive()}.}
 }
 \value{
 Returns a connection object to the local database if a new connection is established.
@@ -76,8 +80,10 @@ The function can be used interactively (e.g., in RStudio) or in a server context
 \itemize{
 \item In interactive mode, if no connection is passed, the user will be prompted to enter the local database password.
 \item In server mode, a connection will only be established if \code{con} is \code{NULL}.
-\item If tables are specified, the function checks whether they already exist locally (unless \code{update_local_tables = TRUE}).
-\item With \code{update_local_tables = TRUE}, an SSH connection is established to intelligently check which tables need updating:
+\item If tables are specified, the function checks whether they already exist locally (unless
+\code{update_local_tables = TRUE}).
+\item With \code{update_local_tables = TRUE}, an SSH connection is established to intelligently check which tables need
+updating:
 \itemize{
 \item Tables without an \code{updated_at} column are skipped
 \item Tables are only updated if max(updated_at) differs or row count has changed

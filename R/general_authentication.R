@@ -35,7 +35,13 @@
 #' authentication_process(needed_services = c("postgresql"), args = args)
 #' }
 #' @export
-authentication_process <- function(needed_services = c("billomat", "crm", "crm_lm", "google sheet","asana", "msgraph", "msgraph_scoped_app", "msgraph_delegated", "msgraph_sharepoint", "brevo", "google analytics", "bonusDB", "BigQuery", "BigQuery GA4", "cleverreach", "postgresql", "gemini", "openrouter", "openai_admin", "personio", "github", "metabase"), args) {
+authentication_process <- function(needed_services = c("billomat", "crm", "crm_lm", "google sheet", "asana",
+                                                       "msgraph", "msgraph_scoped_app", "msgraph_delegated",
+                                                       "msgraph_sharepoint", "brevo", "google analytics", "bonusDB",
+                                                       "BigQuery", "BigQuery GA4", "cleverreach", "postgresql",
+                                                       "gemini", "openrouter", "openai_admin", "personio", "github",
+                                                       "metabase"),
+                                   args) {
 
   auth_functions <- list(
     billomat = authentication_billomat,
@@ -450,7 +456,8 @@ authentication_postgresql <- function(args) {
   if (gsm) {
     conn <- billomatics_parse_json(
       billomatics_gsm_secret("studyflix-postgresql-connection"),
-      "studyflix-postgresql-connection")
+      "studyflix-postgresql-connection"
+    )
     required <- c("password", "user", "dbname", "host", "port")
     missing <- setdiff(required, names(conn))
     if (length(missing)) {
@@ -478,7 +485,8 @@ authentication_postgresql <- function(args) {
     out <- as.character(c(conn$password, conn$user, conn$dbname,
                           conn$host, conn$port))
     if (length(out) != 5L) {
-      stop(sprintf("studyflix-postgresql-connection composed to %d fields, expected 5 (password, user, dbname, host, port)",
+      stop(sprintf(paste0("studyflix-postgresql-connection composed to %d fields, ",
+                          "expected 5 (password, user, dbname, host, port)"),
                    length(out)), call. = FALSE)
     }
     return(out)
@@ -489,7 +497,8 @@ authentication_postgresql <- function(args) {
   credentials <- billomatics_secret("file:postgresql-credentials", args, prompt, key = key)
   server_info <- strsplit(
     billomatics_secret("file:postgresql-server", args, prompt, key = key),
-    ", ", fixed = TRUE)[[1]]
+    ", ", fixed = TRUE
+  )[[1]]
   if (length(server_info) != 4L) {
     stop(sprintf("postgresql_server.txt decrypted to %d fields, expected 4 (user, dbname, host, port)",
                  length(server_info)), call. = FALSE)

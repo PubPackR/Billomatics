@@ -172,7 +172,8 @@ update_crm_position <- function(headers, df) {
 #'
 #' @param headers API headers with authentication
 #' @param df Dataframe with position information
-#' @return Tibble with created position data (id, person_id, company_id, name, department, etc.) or NULL if no rows processed
+#' @return Tibble with created position data (id, person_id, company_id, name, department, etc.) or NULL if no rows
+#'   processed
 #'
 #' @export
 create_crm_position <- function(headers, df) {

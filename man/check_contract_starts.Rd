@@ -16,7 +16,8 @@ check_contract_starts(
 
 \item{this_period}{this should be a lubridate interval in which the period of starts is given}
 
-\item{planned_start}{when true it returns campaigns based on the contracted start date, when false for the real starting date}
+\item{planned_start}{when true it returns campaigns based on the contracted start date, when false for the real
+starting date}
 
 \item{reale_starts_df}{The df which contains the real running times, given the campaigns started}
 }

@@ -19,6 +19,7 @@ for the invoice: "complete"}
 \item{ids}{an df with the ids for the document (invoice_id,confirmation_id)}
 }
 \description{
-this function sets the status of endpoints to the respective state. Important: for the confirmation / invoice to be completed
+this function sets the status of endpoints to the respective state. Important: for the confirmation / invoice to be
+completed
 you must have a template id -- an invoice / confirmation without any items cannot be completed.
 }

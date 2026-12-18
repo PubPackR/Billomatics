@@ -269,7 +269,7 @@ get_asana_task_templates <- function(project_id, asana_token, logger) {
       GET(
         url,
         query = queryString,
-        add_headers('Authorization' = paste('Bearer', asana_token)),
+        add_headers("Authorization" = paste("Bearer", asana_token)),
         content_type("application/json"),
         accept("application/json")
       )
@@ -484,7 +484,8 @@ get_asana_subtasks <- function(task_id, api_token, logger) {
 #' @param notes (Optional) Notes or description for the subtask (default: NULL)
 #' @return The GID of the created subtask or NULL if the creation failed
 #' @export
-create_asana_subtask <- function(parent_task_gid, subtask_name, api_token, logger, assignee = NULL, due_on = NULL, notes = NULL) {
+create_asana_subtask <- function(parent_task_gid, subtask_name, api_token, logger, assignee = NULL,
+                                 due_on = NULL, notes = NULL) {
 
   # Input validation
   if (is.null(parent_task_gid) || is.null(subtask_name)) {
@@ -622,7 +623,8 @@ add_asana_tag_to_task <- function(task_gid, tag_gid, api_token, logger) {
     info(logger, paste("✅ Successfully added tag", tag_gid, "to task", task_gid))
     return(TRUE)
   } else {
-    error(logger, paste("❌ Error (HTTP", status_code, ") while adding tag", tag_gid, "to task", task_gid, ":", response_body))
+    error(logger, paste("❌ Error (HTTP", status_code, ") while adding tag", tag_gid, "to task", task_gid, ":",
+                        response_body))
     return(FALSE)
   }
 }
@@ -890,7 +892,8 @@ update_asana_task_date <- function(task_id, custom_field_gid, date, api_token, l
 
   # Process response
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully updated date custom field", custom_field_gid, "for task ID:", task_id, "to", date))
+    info(logger, paste("✅ Successfully updated date custom field", custom_field_gid, "for task ID:", task_id,
+                       "to", date))
     return(TRUE)
   } else {
     error_message <- switch(
@@ -1448,4 +1451,3 @@ move_asana_task_to_section <- function(task_id, section_id, api_token, logger) {
     return(FALSE)
   }
 }
-

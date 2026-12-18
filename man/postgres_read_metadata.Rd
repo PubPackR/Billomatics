@@ -22,10 +22,12 @@ If the key doesn't exist in the metadata table, it returns NULL.
 }
 \details{
 \itemize{
-\item The function performs a \code{SELECT} query to retrieve the metadata entry associated with the provided \code{key} from the table
+\item The function performs a \code{SELECT} query to retrieve the metadata entry associated with the provided \code{key} from the
+table
 \code{raw.metadata_jobs_and_datafiles}.
 \item The returned data frame contains three columns: \code{key}, \code{value}, and \code{updated_at}.
-\item If no metadata entry is found for the specified key, the function returns \code{NULL} and prints a message indicating that no
+\item If no metadata entry is found for the specified key, the function returns \code{NULL} and prints a message indicating
+that no
 metadata was found for the given key.
 }
 }

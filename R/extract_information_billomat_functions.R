@@ -63,14 +63,17 @@ extract_note <- function(df, field) {
           `in [\n]` = "",
           `–` = "-",
           ` – ` = "-",
-          `Versanddatum im Zeitraum: KW 20.*KW 23 \\(SoSe 2025\\)` = "Versanddatum im Zeitraum: 12.05.2025 - 08.06.2025",
-          `Versanddatum im Zeitraum: KW 44.*KW 47 \\(WiSe 2025\\)` = "Versanddatum im Zeitraum: 27.10.2025 - 23.11.2025",
+          `Versanddatum im Zeitraum: KW 20.*KW 23 \\(SoSe 2025\\)` =
+            "Versanddatum im Zeitraum: 12.05.2025 - 08.06.2025",
+          `Versanddatum im Zeitraum: KW 44.*KW 47 \\(WiSe 2025\\)` =
+            "Versanddatum im Zeitraum: 27.10.2025 - 23.11.2025",
           `Geplantes Datum: 27.01.2025` = "Leistungsdatum: 27.01.2025",
           `Geplantes Datum der Erstellung: 27.01.2025` = "Leistungsdatum: 27.01.2025",
           `Produktbeschreibung` = "Produktbeschreibung"
         )
       ),
-      ## I want to make sure that there is always one whitespace before Laufzeitbeginn, Leistungsbeginn, Lauzfzeitende, Leistungsende
+      ## I want to make sure that there is always one whitespace before Laufzeitbeginn, Leistungsbeginn, Lauzfzeitende,
+      ## Leistungsende
       note = str_replace_all(
         note,
         "(?<!\\s)(Laufzeitbeginn|Leistungsbeginn|Laufzeitende|Leistungsende)",
@@ -225,7 +228,12 @@ read_KeysFromDescription <- function(df, sep = sep) {
       text = str_remove_all(
         text,
         pattern = c(
-          "\\(|\\)|nach erneuter Absprache|einmalig bis zum|&nbsp|-28.02.2023und01.03.2023|;|-30.06.2023und01.08.2023|- 02.07.2022\\/\\/01.09.2022|-24.06.2022\\(2\\)01.11.2022|-02.07.2022//01.09.2022|nachAbsprache|geplant|EmployerBranding|Stellenanzeigen|1\\.Kampagne|28.02.2023und01.03.2023-|-01.05.2023,01.11.2022|14.11.2023,01.11.2022-"
+          paste0(
+            "\\(|\\)|nach erneuter Absprache|einmalig bis zum|&nbsp|-28.02.2023und01.03.2023|;|",
+            "-30.06.2023und01.08.2023|- 02.07.2022\\/\\/01.09.2022|-24.06.2022\\(2\\)01.11.2022|",
+            "-02.07.2022//01.09.2022|nachAbsprache|geplant|EmployerBranding|Stellenanzeigen|1\\.Kampagne|",
+            "28.02.2023und01.03.2023-|-01.05.2023,01.11.2022|14.11.2023,01.11.2022-"
+          )
         )
       ),
       text = str_replace_all(text, replace_string),
@@ -317,7 +325,12 @@ get_laufzeiten_information <- function(df) {
       text = str_remove_all(
         text,
         pattern = c(
-          " \\(nach erneuter Absprache\\)|&nbsp|-28.02.2023und01.03.2023|-30.06.2023und01.08.2023|- 02.07.2022\\/\\/01.09.2022|-24.06.2022\\(2\\)01.11.2022|-02.07.2022//01.09.2022|nachAbsprache|geplant|EmployerBranding|Stellenanzeigen|1\\.Kampagne|28.02.2023und01.03.2023-|-01.05.2023\\(\\),01.11.2022|14.11.2023\\(\\),01.11.2022-|\\(\\)|;"
+          paste0(
+            " \\(nach erneuter Absprache\\)|&nbsp|-28.02.2023und01.03.2023|-30.06.2023und01.08.2023|",
+            "- 02.07.2022\\/\\/01.09.2022|-24.06.2022\\(2\\)01.11.2022|-02.07.2022//01.09.2022|nachAbsprache|",
+            "geplant|EmployerBranding|Stellenanzeigen|1\\.Kampagne|28.02.2023und01.03.2023-|",
+            "-01.05.2023\\(\\),01.11.2022|14.11.2023\\(\\),01.11.2022-|\\(\\)|;"
+          )
         )
       ),
       text = na_if(text, "")
@@ -523,7 +536,7 @@ get_impressions_and_bonus <- function(df, field2extract = "description") {
 }
 
 #----------------------------------------------------------------------------------------------------------------#
-##------------------------------------ Functions to create documents export to jp5 ----------------------------------------------
+##------------------------------------ Functions to create documents export to jp5 -------------------------------
 #----------------------------------------------------------------------------------------------------------------#
 
 #' get_invoice_information_from_document
@@ -596,7 +609,8 @@ get_invoice_information_from_document <- function(
 #' This function takes a dataframe with comments and turns them into a table containing the reported performance
 #' @param df_comments The dataframe with all the comments downloaded
 #' @param document_type This passes the origin of the comment - visible in the comment_df NAME_id
-#' @param desired_information What information from the comments should be returned, the invoice details OR CPC performance
+#' @param desired_information What information from the comments should be returned, the invoice details OR CPC
+#'   performance
 #' @return The function returns a df with either the extra billing informations in a table or the CPC performance
 #'
 #' @export
@@ -651,7 +665,8 @@ get_information_from_comments <- function(
 #' in the document.
 #' @param df_Billing_information_comment the dataframe containing the extracted information of comments
 #' @param df_Billing_information_document the dataframe containing the extracted information of the document
-#' @return The function returns one dataframe with the document_id, key col containing the name of the information and value its value.
+#' @return The function returns one dataframe with the document_id, key col containing the name of the information and
+#'   value its value.
 #'
 #' @export
 consolidate_invoice_information <- function(

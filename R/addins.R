@@ -66,7 +66,7 @@ extract_postgres_tables <- function(text) {
   regex_pattern <- '["\']([a-z]+\\.[A-Za-z0-9_]+)["\']'
   regex_matches <- stringr::str_match_all(text, regex_pattern)[[1]]
   if (!is.null(regex_matches) && nrow(regex_matches) > 0) {
-    tables <- c(tables, regex_matches[,2])
+    tables <- c(tables, regex_matches[, 2])
   }
 
   # only get valid and unique schema
@@ -148,4 +148,3 @@ analyze_postgres_tables_project <- function() {
     print(all_tables, n = Inf)
   }
 }
-

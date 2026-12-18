@@ -18,7 +18,8 @@ consolidate_invoice_information(
 \item{df_Billing_information_document}{the dataframe containing the extracted information of the document}
 }
 \value{
-The function returns one dataframe with the document_id, key col containing the name of the information and value its value.
+The function returns one dataframe with the document_id, key col containing the name of the information and
+value its value.
 }
 \description{
 consolidate_invoice_information

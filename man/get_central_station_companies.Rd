@@ -19,9 +19,11 @@ get_central_station_companies(
 
 \item{positions}{True if the company positions (and person_ids) should also get exported}
 
-\item{pages}{the setting to set a maximum number of pages to download, with 2000 pages as default (one page includes 250 entries)}
+\item{pages}{the setting to set a maximum number of pages to download, with 2000 pages as default (one page includes
+250 entries)}
 
-\item{includes}{character vector of includes to request from the API (e.g., c("custom_fields", "addrs", "tels", "emails"))}
+\item{includes}{character vector of includes to request from the API (e.g., c("custom_fields", "addrs", "tels",
+"emails"))}
 }
 \value{
 the tibble which contains all information, this can be stored in a single vector or lists

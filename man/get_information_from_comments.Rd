@@ -16,7 +16,8 @@ get_information_from_comments(
 
 \item{document_type}{This passes the origin of the comment - visible in the comment_df NAME_id}
 
-\item{desired_information}{What information from the comments should be returned, the invoice details OR CPC performance}
+\item{desired_information}{What information from the comments should be returned, the invoice details OR CPC
+performance}
 }
 \value{
 The function returns a df with either the extra billing informations in a table or the CPC performance

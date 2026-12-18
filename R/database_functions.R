@@ -216,7 +216,7 @@ postgres_upsert_data <- function(con, schema, table, data,
       stop(
         "Fehler beim Upsert: Für die angegebenen 'match_cols' existiert kein UNIQUE- oder PRIMARY KEY-Constraint.\n",
         glue::glue("  CREATE UNIQUE INDEX ON {schema}.{table}({paste(match_cols, collapse = ', ')});\n")
-        )
+      )
     } else {
       stop("Fehler beim Upsert: ", e$message)
     }
@@ -281,16 +281,19 @@ postgres_upsert_data <- function(con, schema, table, data,
 #' @param key The metadata key. This is a unique identifier for the metadata.
 #' @param value The metadata value that will be associated with the given key.
 #' @param is_new A logical value indicating whether the metadata should be treated as new. If set to `TRUE`, an error
-#'               will be raised if the metadata with the given key already exists. The default value is `FALSE`, in which
+#'               will be raised if the metadata with the given key already exists. The default value is `FALSE`, in
+#'               which
 #'               case the metadata will be updated if it already exists.
 #' @return A message indicating whether the metadata was successfully added or updated, or an error message if the
 #'         metadata already exists and `is_new` is `TRUE`.
 #' @details
 #' - The function checks whether a metadata entry already exists for the given key if `is_new == TRUE`.
 #' - If the metadata exists and `is_new == TRUE`, an error is raised with a message indicating the conflict.
-#' - If `is_new == FALSE`, the function uses an `INSERT ... ON CONFLICT` statement to either insert new metadata or update
+#' - If `is_new == FALSE`, the function uses an `INSERT ... ON CONFLICT` statement to either insert new metadata or
+#'   update
 #'   the existing metadata value.
-#' - The table `raw.metadata_jobs_and_datafiles` is used to store the metadata. The table should have at least two columns:
+#' - The table `raw.metadata_jobs_and_datafiles` is used to store the metadata. The table should have at least two
+#'   columns:
 #'   `key` and `value`.
 #'
 #' @examples
@@ -338,10 +341,12 @@ postgres_add_metadata <- function(con, key, value, is_new = FALSE) {
 #' @return A data frame containing the metadata `key`, `value`, and `updated_at`.
 #'         If the key doesn't exist, it returns `NULL` and prints a message indicating that no metadata was found.
 #' @details
-#' - The function performs a `SELECT` query to retrieve the metadata entry associated with the provided `key` from the table
+#' - The function performs a `SELECT` query to retrieve the metadata entry associated with the provided `key` from the
+#'   table
 #'   `raw.metadata_jobs_and_datafiles`.
 #' - The returned data frame contains three columns: `key`, `value`, and `updated_at`.
-#' - If no metadata entry is found for the specified key, the function returns `NULL` and prints a message indicating that no
+#' - If no metadata entry is found for the specified key, the function returns `NULL` and prints a message indicating
+#'   that no
 #'   metadata was found for the given key.
 #'
 #' @examples
@@ -488,26 +493,37 @@ check_job_marks <- function(all_marks, job_keys, max_age_hours = 26,
 #' postgres_select
 #'
 #' Selects data from a PostgreSQL table and logs the access in raw.metadata_data_selection_log.
-#' This function performs a safe SQL `SELECT` operation on the specified table and optionally applies a `WHERE` clause and row limit.
+#' This function performs a safe SQL `SELECT` operation on the specified table and optionally applies a `WHERE` clause
+#' and row limit.
 #' It also logs the data selection operation for audit purposes.
 #'
-#' @param con The database connection object, created using DBI. This object should represent a valid connection to a PostgreSQL database.
-#' @param schema The schema of the table where the data will be selected from. This is a required parameter if `table` is provided with a schema (e.g., `public.my_table`).
-#' @param table The name of the table from which data is selected. The table name should be specified as `schema.table` or just `table` if the schema is provided separately.
-#' @param columns A character vector of column names to select. If not specified, all columns (`*`) are selected by default.
+#' @param con The database connection object, created using DBI. This object should represent a valid connection to a
+#'   PostgreSQL database.
+#' @param schema The schema of the table where the data will be selected from. This is a required parameter if `table`
+#'   is provided with a schema (e.g., `public.my_table`).
+#' @param table The name of the table from which data is selected. The table name should be specified as `schema.table`
+#'   or just `table` if the schema is provided separately.
+#' @param columns A character vector of column names to select. If not specified, all columns (`*`) are selected by
+#'   default.
 #'                Example: `columns = c("column1", "column2")`. Default is `*`.
-#' @param where Optional SQL `WHERE` clause (without the word WHERE). This is a string that specifies the condition for filtering the rows to be selected.
+#' @param where Optional SQL `WHERE` clause (without the word WHERE). This is a string that specifies the condition for
+#'   filtering the rows to be selected.
 #'              It should not include the word `WHERE`. Example: `where = "age > 30"`.
-#' @param limit Optional number of rows to limit the result. If not provided, no limit is applied. Example: `limit = 10` will return at most 10 rows.
+#' @param limit Optional number of rows to limit the result. If not provided, no limit is applied. Example: `limit = 10`
+#'   will return at most 10 rows.
 #'
-#' @return A data frame containing the selected rows from the specified table. If the query fails, an empty data frame is returned,
+#' @return A data frame containing the selected rows from the specified table. If the query fails, an empty data frame
+#'   is returned,
 #'         and an error message is logged.
 #'
 #' @details
-#' - This function builds a SQL `SELECT` query by combining the specified columns, table, optional `WHERE` clause, and row limit.
-#' - The function logs the successful execution of the query along with the number of rows retrieved in the `raw.metadata_data_selection_log` table.
+#' - This function builds a SQL `SELECT` query by combining the specified columns, table, optional `WHERE` clause, and
+#'   row limit.
+#' - The function logs the successful execution of the query along with the number of rows retrieved in the
+#'   `raw.metadata_data_selection_log` table.
 #' - In case of an error, the failure is logged, including the SQL query and the error message.
-#' - SQL parameters (such as in the `WHERE` clause) should be sanitized and handled appropriately to avoid SQL injection risks.
+#' - SQL parameters (such as in the `WHERE` clause) should be sanitized and handled appropriately to avoid SQL injection
+#'   risks.
 #'
 #' @examples
 #' \dontrun{
@@ -567,16 +583,23 @@ postgres_select <- function(con, schema, table, columns = "*", where = NULL, lim
 #'
 #' Logs access to a PostgreSQL table in `raw.metadata_data_selection_log` for audit and tracking purposes.
 #'
-#' @param con Database connection object, created using DBI. This object should represent a valid connection to a PostgreSQL database.
-#' @param original_input Full schema.table name as a string. This is the table name and schema where the data was selected from.
+#' @param con Database connection object, created using DBI. This object should represent a valid connection to a
+#'   PostgreSQL database.
+#' @param original_input Full schema.table name as a string. This is the table name and schema where the data was
+#'   selected from.
 #' @param success Logical value indicating whether the data access was successful. Default is `TRUE`.
-#' @param error_message Optional error message, which will be logged if `success` is `FALSE`. If the operation was successful, this can be omitted (default is `NA_character_`).
+#' @param error_message Optional error message, which will be logged if `success` is `FALSE`. If the operation was
+#'   successful, this can be omitted (default is `NA_character_`).
 #'
 #' @details
-#' - This function logs the access of a table in the `raw.metadata_data_selection_log` table. It captures the time of access, the user who executed the query, the working directory, the success status, and any error messages if applicable.
+#' - This function logs the access of a table in the `raw.metadata_data_selection_log` table. It captures the time of
+#'   access, the user who executed the query, the working directory, the success status, and any error messages if
+#'   applicable.
 #' - The `raw.metadata_data_selection_log` table is automatically created if it does not already exist.
-#' - This function is useful for tracking data access and operations performed on tables for auditing and troubleshooting purposes.
-#' - The `error_message` is only recorded when `success` is `FALSE`, and is left empty (NA) if the operation was successful.
+#' - This function is useful for tracking data access and operations performed on tables for auditing and
+#'   troubleshooting purposes.
+#' - The `error_message` is only recorded when `success` is `FALSE`, and is left empty (NA) if the operation was
+#'   successful.
 #'
 #' @examples
 #' \dontrun{
@@ -585,7 +608,8 @@ postgres_select <- function(con, schema, table, columns = "*", where = NULL, lim
 #' # Log successful data selection from the "public.users" table
 #' postgres_log_data_selection(connection, "public.users", success = TRUE)
 #' # Log a failed data selection with an error message
-#' postgres_log_data_selection(connection, "public.users", success = FALSE, error_message = "Query failed due to timeout.")
+#' postgres_log_data_selection(connection, "public.users", success = FALSE,
+#'                             error_message = "Query failed due to timeout.")
 #' }
 #'
 #' @export
@@ -702,6 +726,3 @@ extract_all_table_names <- function(x) {
              setdiff("name"))
   }
 }
-
-
-

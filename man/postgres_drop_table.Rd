@@ -22,9 +22,11 @@ This function allows dropping an existing table from the specified schema in the
 }
 \details{
 \itemize{
-\item The function first checks if the schema is provided either via the \code{schema} argument or embedded in the \code{table} argument as 'schema.table'.
+\item The function first checks if the schema is provided either via the \code{schema} argument or embedded in the \code{table}
+argument as 'schema.table'.
 \item The SQL query to drop the table is constructed and executed.
-\item If the table exists, it will be dropped. If it doesn't exist, no error will occur due to the \verb{IF EXISTS} clause in the SQL statement.
+\item If the table exists, it will be dropped. If it doesn't exist, no error will occur due to the \verb{IF EXISTS} clause in
+the SQL statement.
 \item If the operation is successful, a success message is shown, and the function returns \code{TRUE}.
 \item If any error occurs during table deletion, an error message is shown, and the function returns \code{FALSE}.
 }

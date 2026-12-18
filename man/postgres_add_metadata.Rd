@@ -14,7 +14,8 @@ postgres_add_metadata(con, key, value, is_new = FALSE)
 \item{value}{The metadata value that will be associated with the given key.}
 
 \item{is_new}{A logical value indicating whether the metadata should be treated as new. If set to \code{TRUE}, an error
-will be raised if the metadata with the given key already exists. The default value is \code{FALSE}, in which
+will be raised if the metadata with the given key already exists. The default value is \code{FALSE}, in
+which
 case the metadata will be updated if it already exists.}
 }
 \value{
@@ -31,9 +32,11 @@ given key.
 \itemize{
 \item The function checks whether a metadata entry already exists for the given key if \code{is_new == TRUE}.
 \item If the metadata exists and \code{is_new == TRUE}, an error is raised with a message indicating the conflict.
-\item If \code{is_new == FALSE}, the function uses an \verb{INSERT ... ON CONFLICT} statement to either insert new metadata or update
+\item If \code{is_new == FALSE}, the function uses an \verb{INSERT ... ON CONFLICT} statement to either insert new metadata or
+update
 the existing metadata value.
-\item The table \code{raw.metadata_jobs_and_datafiles} is used to store the metadata. The table should have at least two columns:
+\item The table \code{raw.metadata_jobs_and_datafiles} is used to store the metadata. The table should have at least two
+columns:
 \code{key} and \code{value}.
 }
 }

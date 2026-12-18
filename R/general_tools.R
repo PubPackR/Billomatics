@@ -13,10 +13,13 @@
 generate_password <- function(length = 10) {
 
   # Define the character sets
-  lowercase <- sample(setdiff(letters, c('i', 'j', 'o')), length, replace = TRUE)
-  uppercase <- sample(setdiff(LETTERS, c('I', 'J', 'O')), length, replace = TRUE)
+  lowercase <- sample(setdiff(letters, c("i", "j", "o")), length, replace = TRUE)
+  uppercase <- sample(setdiff(LETTERS, c("I", "J", "O")), length, replace = TRUE)
   numbers <- sample(1:9, length, replace = TRUE)
-  special_characters <- sample(c('!', '@', '#', '$', '%', '&', '*', '(', ')', '-', '_', '=', '+', '|', '<', '>', '?', '/'), length, replace = TRUE)
+  special_characters <- sample(
+    c("!", "@", "#", "$", "%", "&", "*", "(", ")", "-", "_", "=", "+", "|", "<", ">", "?", "/"),
+    length, replace = TRUE
+  )
 
   # Combine the character sets
   all_characters <- c(lowercase, uppercase, numbers, special_characters)
@@ -25,10 +28,10 @@ generate_password <- function(length = 10) {
   password <- sample(all_characters, length, replace = FALSE)
 
   # Ensure the password contains at least one character from each set
-  password[1] <- sample(setdiff(letters, c('i', 'j', 'o')), 1)
-  password[2] <- sample(setdiff(LETTERS, c('I', 'J', 'O')), 1)
+  password[1] <- sample(setdiff(letters, c("i", "j", "o")), 1)
+  password[2] <- sample(setdiff(LETTERS, c("I", "J", "O")), 1)
   password[3] <- sample(1:9, 1)
-  password[4] <- sample(c('!', '@', '#', '$', '%', '&', '*', '(', ')', '-', '_', '=', '+', '|', '<', '>', '?', '/'), 1)
+  password[4] <- sample(c("!", "@", "#", "$", "%", "&", "*", "(", ")", "-", "_", "=", "+", "|", "<", ">", "?", "/"), 1)
 
   # Shuffle the password to randomize it again
   password <- sample(password, length)
@@ -56,9 +59,10 @@ generate_password <- function(length = 10) {
 #' @return no return values
 #'
 #' @export
-save_downloadable_excel <- function(data, billomat_key, file_name, dashboard_nr_string = "02", shiny_download_files = "../../base-data/shiny_download_files") {
+save_downloadable_excel <- function(data, billomat_key, file_name, dashboard_nr_string = "02",
+                                    shiny_download_files = "../../base-data/shiny_download_files") {
 
- .Deprecated("save_downloadable_excel_2", package = "Billomatics",
+  .Deprecated("save_downloadable_excel_2", package = "Billomatics",
               msg = "save_downloadable_excel() is deprecated. Please use save_downloadable_excel_2() instead.")
   billomatics_require("xlsx", "save_downloadable_excel(); save_downloadable_excel_2() works without it")
 
@@ -72,7 +76,8 @@ save_downloadable_excel <- function(data, billomat_key, file_name, dashboard_nr_
   # Load and update the password log, encrypting it for security
   readRDS(paste0(shiny_download_files, "/encryption_download_files.RDS")) %>%
     safer::decrypt_object(billomat_key) %>%
-    bind_rows(data.frame(file = paste0("shiny_", dashboard_nr_string, "/", file_name), password = pwd_excel, ts = Sys.time())) %>%
+    bind_rows(data.frame(file = paste0("shiny_", dashboard_nr_string, "/", file_name), password = pwd_excel,
+                         ts = Sys.time())) %>%
     arrange(ts) %>%
     group_by(file) %>%
     summarise_all(last) %>%
@@ -139,7 +144,8 @@ save_downloadable_excel <- function(data, billomat_key, file_name, dashboard_nr_
 #'   )
 #'   print(result_new_column)
 #' }
-replace_internal_ids_with_external <- function(internal_table, internal_id_column, id_mapping_table, external_id_column, new_column_name = internal_id_column) {
+replace_internal_ids_with_external <- function(internal_table, internal_id_column, id_mapping_table,
+                                               external_id_column, new_column_name = internal_id_column) {
 
   id_mapping_prepared <- id_mapping_table %>%
     dplyr::select(id, !!dplyr::sym(external_id_column))
@@ -152,7 +158,7 @@ replace_internal_ids_with_external <- function(internal_table, internal_id_colum
   # Handles potential `.y` suffix if external_id_column is also present in internal_table
   # and if it was the same as internal_id_column after the join.
   # This part of the logic implies a specific column naming conflict resolution after left_join.
-  if(internal_id_column == external_id_column) {
+  if (internal_id_column == external_id_column) {
     external_id_column <- paste0(external_id_column, ".y")
   }
 
@@ -237,12 +243,14 @@ replace_internal_ids_with_external <- function(internal_table, internal_id_colum
 #'   )
 #'   print(result_new_column_internal)
 #' }
-replace_external_ids_with_internal <- function(external_table, external_id_column, id_mapping_table, external_id_column_mapping, new_column_name = external_id_column) {
+replace_external_ids_with_internal <- function(external_table, external_id_column, id_mapping_table,
+                                               external_id_column_mapping, new_column_name = external_id_column) {
 
   id_mapping_prepared <- id_mapping_table %>%
     dplyr::select(id, !!dplyr::sym(external_id_column_mapping))
 
-  join_by_args <- stats::setNames(external_id_column_mapping, external_id_column) # Join by column with same name in both
+  # Join by column with same name in both
+  join_by_args <- stats::setNames(external_id_column_mapping, external_id_column)
 
   joined_table <- external_table %>%
     dplyr::left_join(id_mapping_prepared, by = join_by_args)

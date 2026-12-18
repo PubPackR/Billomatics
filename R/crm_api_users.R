@@ -17,7 +17,8 @@
 #'
 #' @param api_key CRM API key for authentication
 #' @param active_only Logical, if TRUE only return active users (default: FALSE for all users)
-#' @return Dataframe with user information including user_id, user_first_name, user_name, user_login, is_active, is_deleted
+#' @return Dataframe with user information including user_id, user_first_name, user_name, user_login, is_active,
+#'   is_deleted
 #'
 #' @export
 get_crm_users <- function(api_key, active_only = FALSE) {

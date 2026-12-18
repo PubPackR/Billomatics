@@ -16,13 +16,16 @@
 #' this function calls the crm api and downloads the protocols (notices and mails) to all contact.
 
 #' @param api_key the api key you have to provide
-#' @param filter_by setting to prefilter export by a list of "company_id" or "person_id", if all protocols are needed use FALSE
-#' @param filter_vector vector to filter by "company_id" or "person_id" (decided by filter_by), not needed if all protocols should get downloaded
-#' @param pages the setting to set a maximum number of pages to download, with 2000 pages as default (one page includes 250 entries)
+#' @param filter_by setting to prefilter export by a list of "company_id" or "person_id", if all protocols are needed
+#'   use FALSE
+#' @param filter_vector vector to filter by "company_id" or "person_id" (decided by filter_by), not needed if all
+#'   protocols should get downloaded
+#' @param pages the setting to set a maximum number of pages to download, with 2000 pages as default (one page includes
+#'   250 entries)
 #' @return the tibble which contains all information, this can be stored in a single vector or lists
 
 #' @export
-get_central_station_protocols <- function (api_key, filter_by = FALSE, filter_vector = NA, pages = 2000) {
+get_central_station_protocols <- function(api_key, filter_by = FALSE, filter_vector = NA, pages = 2000) {
   # if no page number is set then a maximum of 2000 pages will be downloaded
   # the export stops, when not more data is available
   # if pages is set to a specific number, then this number of pages will maximum be downloaded
@@ -39,7 +42,7 @@ get_central_station_protocols <- function (api_key, filter_by = FALSE, filter_ve
   # create an data.frame for protocols
   protocols <- tidyr::tibble()
 
-  if(filter_by == FALSE){
+  if (filter_by == FALSE) {
     for (i in 1:pages) {
       response <- crm_GET2(
         paste0(
@@ -56,7 +59,7 @@ get_central_station_protocols <- function (api_key, filter_by = FALSE, filter_ve
       if (length(data) == 0) {
         break
       } else {
-        print(paste0("Exported ", ifelse(nrow(data) == 250, i*250, ((i-1)*250+nrow(data))), " protocols"))
+        print(paste0("Exported ", ifelse(nrow(data) == 250, i * 250, ((i - 1) * 250 + nrow(data))), " protocols"))
         if (!identical(data, protocols[nrow(protocols), ])) {
           protocols <- dplyr::bind_rows(protocols, data)
         }
@@ -108,7 +111,7 @@ get_central_station_protocols <- function (api_key, filter_by = FALSE, filter_ve
     }
   }
 
- return(protocols)
+  return(protocols)
 }
 
 #' get_central_station_attachments
@@ -121,7 +124,7 @@ get_central_station_protocols <- function (api_key, filter_by = FALSE, filter_ve
 #' @return the tibble which contains all information, this can be stored in a single vector or lists
 
 #' @export
-get_central_station_attachments <- function (api_key, protocols_vector) {
+get_central_station_attachments <- function(api_key, protocols_vector) {
 
   # define header
   headers <- c(
@@ -209,7 +212,7 @@ move_crm_protocols <- function(headers, protocol_ids, target_person_id) {
   for (i in seq_along(protocol_ids)) {
     tryCatch({
       body_string <- paste0(
-        '{"protocol": {"person_ids": [', target_person_id, ']}}'
+        '{"protocol": {"person_ids": [', target_person_id, "]}}"
       )
 
       response <- crm_PUT2(

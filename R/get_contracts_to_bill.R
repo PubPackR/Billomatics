@@ -3,27 +3,28 @@
 #' @param df_current_contracts The df with the contracts, each contract and product has on row
 #' @param reale_starts_df The df which contains the real running times, given the campaigns started
 #' @param this_period this should be a lubridate interval in which the period of starts is given
-#' @param planned_start when true it returns campaigns based on the contracted start date, when false for the real starting date
+#' @param planned_start when true it returns campaigns based on the contracted start date, when false for the real
+#'   starting date
 #' @return The function returns the all the contracts that started
 #'
 #' @export
-check_contract_starts <- function (df_current_contracts,
-                                   df_reale_starts,
-                                   this_period,
-                                   planned_start = TRUE) {
+check_contract_starts <- function(df_current_contracts,
+                                  df_reale_starts,
+                                  this_period,
+                                  planned_start = TRUE) {
 
-  df_current_contracts<- df_current_contracts  %>%
+  df_current_contracts <- df_current_contracts  %>%
     dplyr::filter(Laufzeit_Start %within% this_period) %>%
     dplyr::left_join(
       df_reale_starts %>%
         tidyr::drop_na(tatsächlicherStart) %>%
-        dplyr::group_by(confirmation_number,Laufzeit_Start) %>%
+        dplyr::group_by(confirmation_number, Laufzeit_Start) %>%
         dplyr::slice_min(tatsächlicherStart) %>%
-        dplyr::distinct(confirmation_number,Laufzeit_Start,tatsächlicherStart),
+        dplyr::distinct(confirmation_number, Laufzeit_Start, tatsächlicherStart),
       by = c("confirmation_number",
              "Laufzeit_Start")
     ) %>%
-    dplyr::mutate(delayed = tatsächlicherStart > Laufzeit_Start|is.na(tatsächlicherStart))
+    dplyr::mutate(delayed = tatsächlicherStart > Laufzeit_Start | is.na(tatsächlicherStart))
 
   if (planned_start) {
 
@@ -64,11 +65,11 @@ get_confirmations_2_bill <- function(df_reale_starts,
   df_reale_starts <- df_reale_starts %>%
     dplyr::ungroup() %>%
     dplyr::group_by(confirmation_number) %>%
-    dplyr::slice_min(Laufzeit_Start,with_ties = FALSE) %>%
+    dplyr::slice_min(Laufzeit_Start, with_ties = FALSE) %>%
     # I only keep contracts that have started after 1.1.2024
     dplyr::filter(Laufzeit_Start >= lubridate::floor_date(lubridate::today(), unit = "years"),
-           # I only keep contracts that have started until the end of this month
-           Laufzeit_Start <= lubridate::ceiling_date(lubridate::today(), unit = "weeks") - lubridate::days(1))
+                  # I only keep contracts that have started until the end of this month
+                  Laufzeit_Start <= lubridate::ceiling_date(lubridate::today(), unit = "weeks") - lubridate::days(1))
 
   # find all split bills
   split_bills <- df_confirmation_number_bill_date %>%
@@ -76,24 +77,24 @@ get_confirmations_2_bill <- function(df_reale_starts,
 
   # find all cpc campaigns that have to be billed manually
   cpc_confirmations <- df_confirmation_items %>%
-    dplyr::filter(article_id == "1248678" | stringr::str_detect(description,"CPC|Cost per")) %>%
+    dplyr::filter(article_id == "1248678" | stringr::str_detect(description, "CPC|Cost per")) %>%
     filter(total_net == 0) %>%
-    dplyr::distinct(confirmation_id,.keep_all = TRUE)
+    dplyr::distinct(confirmation_id, .keep_all = TRUE)
 
   if (create_delayed_7_days) {
     df_confirmations <- df_confirmations %>%
       dplyr::filter(date >= today() - days(7),
-             status == "COMPLETED")
+                    status == "COMPLETED")
   } else {
 
     df_confirmations <- df_confirmations %>%
       dplyr::filter(confirmation_number %in% df_reale_starts$confirmation_number,
-             status == "COMPLETED")
+                    status == "COMPLETED")
 
   }
   # find all invoices that are part of a confirmation
   df_invoices <- df_invoices %>%
-    dplyr::filter(status %in% c("DRAFT","OPEN","PAID","OVERDUE")) %>%
+    dplyr::filter(status %in% c("DRAFT", "OPEN", "PAID", "OVERDUE")) %>%
     dplyr::filter(confirmation_id %in% df_confirmations$id)
 
   # remove all confirmations that already have >= 1 invoice
@@ -121,14 +122,14 @@ get_confirmations_2_bill <- function(df_reale_starts,
 #'
 #'@export
 get_cpc_document <- function(df_items,
-                          document_type = "confirmation",
-                          field = "description") {
+                             document_type = "confirmation",
+                             field = "description") {
 
   df_items <- df_items %>%
-    dplyr::mutate(document_id = get(paste0(document_type,"_id")))
+    dplyr::mutate(document_id = get(paste0(document_type, "_id")))
 
   df_items %>%
     dplyr::filter(article_id == "1248678" |
-             stringr::str_detect(get(field), "CPC|Cost per")) %>%
+                    stringr::str_detect(get(field), "CPC|Cost per")) %>%
     dplyr::distinct(document_id, .keep_all = TRUE)
 }

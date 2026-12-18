@@ -120,10 +120,11 @@ revenue_month <-
       dplyr::mutate(Kunde = compress_column(Kunde))
     ### get all the orders in the previous period
     df_past <- df %>%
-      dplyr::filter(time_period %in% previous_period ,
+      dplyr::filter(time_period %in% previous_period,
                     is.finite(revenue))
 
-    ## get all the customers that have at least one order that ends in the previous year,so that they are truly recurring
+    ## get all the customers that have at least one order that ends in the previous year,so that they are truly
+    ## recurring
     potential_recurrent_customers <-
       df_past %>%
       dplyr::select(Kunde, confirmation_number) %>%
@@ -162,8 +163,8 @@ revenue_month <-
         Kunde,
         Auftragseingang = lubridate::floor_date(Auftragsdatum, unit = "month")
       ) %>%
-      dplyr::summarise (current_revenue_sum = sum(revenue),
-                        .groups = "drop")
+      dplyr::summarise(current_revenue_sum = sum(revenue),
+                       .groups = "drop")
 
     ## calculate revenue streams
     recurring_revenue <- current_revenue %>%
@@ -224,14 +225,16 @@ compute_revenue_month <- function(df) {
     ) %>%
     dplyr::ungroup()
   years_of_interest <- sort(unique(df$time_period))
-  # instead of subtracting one year - which was possible with just -1, I had to subtract the month - for this I had to explicitly use a date notation
+  # instead of subtracting one year - which was possible with just -1, I had to subtract the month - for this I had to
+  # explicitly use a date notation
   purrr::map_dfr(years_of_interest, ~ revenue_month(df, ., . - 1, revenue))
 }
 
 
 #' yearly_nrr_for_month
 #'
-#' This is a helper function where I compute the nrr and dbner, the nrr and dbner can either be for the company or overall.
+#' This is a helper function where I compute the nrr and dbner, the nrr and dbner can either be for the company or
+#' overall.
 #' The function is called within the compute_nrr_for_month() which also passes the data
 #'
 #' @param df date frame containing the months and revenue streams
@@ -259,15 +262,16 @@ yearly_nrr_for_month <-
     ## with agentur ################################
     df <- df %>%
       dplyr::ungroup() %>%
-        # removing company types
-        dplyr::mutate(Kunde = compress_column(Kunde))
+      # removing company types
+      dplyr::mutate(Kunde = compress_column(Kunde))
     ### get all the orders in the previous period
     df_past <- df %>%
-      dplyr::filter(time_period %in% previous_period ,
+      dplyr::filter(time_period %in% previous_period,
                     is.finite(revenue))
     past_revenue_sum <- sum(df_past$revenue)
 
-    ## get all the customers that have at least one order that ends in the previous year,so that they are truly recurring
+    ## get all the customers that have at least one order that ends in the previous year,so that they are truly
+    ## recurring
     potential_recurrent_customers <-
       df_past %>%
       dplyr::select(Kunde, confirmation_number) %>%
@@ -294,7 +298,8 @@ yearly_nrr_for_month <-
                         # the current order is a second order that started in the previous period
                         (Kunde %in% potential_recurrent_customers$Kunde[potential_recurrent_customers$orderNumber >
                                                                           1]) |
-                          # second possible case the order is a new order AND customer was in the past period - this also applies to all cases given the Auftragsdatum
+                          # second possible case the order is a new order AND customer was in the past period - this
+                          # also applies to all cases given the Auftragsdatum
                           (
                             Kunde %in% potential_recurrent_customers$Kunde &
                               !(confirmation_number %in% potential_recurrent_customers$confirmation_number)
@@ -315,7 +320,7 @@ yearly_nrr_for_month <-
       lubridate::ceiling_date(lubridate::ymd(current_period, truncated = 2L) + months(11),
                               unit = "months") - lubridate::days(1)
 
-    Months_type = tidyr::expand_grid(
+    Months_type <- tidyr::expand_grid(
       revenue_type = c("recurrent", "recurrent_new", "new", "churned"),
       Month = seq(
         lubridate::ymd(floorPeriod),
@@ -521,12 +526,11 @@ yearly_nrr_for_month <-
     if (focus_year) {
       if (focus_company) {
         return(aggregated_companies)
-      }
-      else {
-        return (aggregated_kpi)
+      } else {
+        return(aggregated_kpi)
       }
     } else {
-      return (aggregated_month)
+      return(aggregated_month)
     }
   }
 #' compute_yearly_nrr_month
@@ -562,11 +566,11 @@ compute_yearly_nrr_month <-
       # here I remove part of the sample in order get some
       df <- df %>%
         dplyr::mutate(
-        time_period = lubridate::year(Month),
-        month_in_period =  lubridate::month(Month),
-        revenue = MonthlyRevenue,
-        Kunde = toupper(Kunde)
-      )
+          time_period = lubridate::year(Month),
+          month_in_period =  lubridate::month(Month),
+          revenue = MonthlyRevenue,
+          Kunde = toupper(Kunde)
+        )
 
       all_customers <- df %>%
         tidyr::drop_na(revenue) %>%
@@ -579,22 +583,21 @@ compute_yearly_nrr_month <-
       df <- df %>%
         dplyr::filter(Kunde %in% sample_customers)
 
-    }
-    else {
+    } else {
       df <- df %>%
         dplyr::mutate(
-        time_period = lubridate::year(Month),
-        month_in_period = lubridate::month(Month),
-        revenue = MonthlyRevenue,
-        Kunde = toupper(Kunde)
-      )
+          time_period = lubridate::year(Month),
+          month_in_period = lubridate::month(Month),
+          revenue = MonthlyRevenue,
+          Kunde = toupper(Kunde)
+        )
     }
 
     years_of_interest <- sort(unique(df$time_period))
-    # instead of subtracting one year - which was possible with just -1, I had to subtract the month - for this I had to explicitly use a date notation
+    # instead of subtracting one year - which was possible with just -1, I had to subtract the month - for this I had to
+    # explicitly use a date notation
     purrr::map_dfr(
       years_of_interest,
       ~ yearly_nrr_for_month(df, ., . - 1, revenue, focus_company, focus_year)
     )
   }
-

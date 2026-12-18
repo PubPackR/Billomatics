@@ -38,7 +38,7 @@ crm_request <- function(method, url, headers, body = NULL,
 
     # Retry-After Header auslesen (in Sekunden)
     retry_after <- as.numeric(httr::headers(response)$`retry-after`)
-    
+
     if (length(retry_after) == 0 || is.na(retry_after) || retry_after <= 0) {
       retry_after <- 10
     }
