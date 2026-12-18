@@ -1,7 +1,7 @@
 #' check_contract_starts
 #'
 #' @param df_current_contracts The df with the contracts, each contract and product has on row
-#' @param reale_starts_df The df which contains the real running times, given the campaigns started
+#' @param df_reale_starts The df which contains the real running times, given the campaigns started
 #' @param this_period this should be a lubridate interval in which the period of starts is given
 #' @param planned_start when true it returns campaigns based on the contracted start date, when false for the real
 #'   starting date
@@ -13,18 +13,21 @@ check_contract_starts <- function(df_current_contracts,
                                   this_period,
                                   planned_start = TRUE) {
 
+  # The column name has an umlaut, which R code may only hold as an escape
+  start_col <- "tats\u00e4chlicherStart"
+
   df_current_contracts <- df_current_contracts  %>%
     dplyr::filter(Laufzeit_Start %within% this_period) %>%
     dplyr::left_join(
       df_reale_starts %>%
-        tidyr::drop_na(tatsächlicherStart) %>%
+        tidyr::drop_na(dplyr::all_of(start_col)) %>%
         dplyr::group_by(confirmation_number, Laufzeit_Start) %>%
-        dplyr::slice_min(tatsächlicherStart) %>%
-        dplyr::distinct(confirmation_number, Laufzeit_Start, tatsächlicherStart),
+        dplyr::slice_min(.data[[start_col]]) %>%
+        dplyr::distinct(confirmation_number, Laufzeit_Start, .data[[start_col]]),
       by = c("confirmation_number",
              "Laufzeit_Start")
     ) %>%
-    dplyr::mutate(delayed = tatsächlicherStart > Laufzeit_Start | is.na(tatsächlicherStart))
+    dplyr::mutate(delayed = .data[[start_col]] > Laufzeit_Start | is.na(.data[[start_col]]))
 
   if (planned_start) {
 
@@ -34,7 +37,7 @@ check_contract_starts <- function(df_current_contracts,
   } else {
 
     df_current_contracts %>%
-      dplyr::filter(tatsächlicherStart %within% this_period)
+      dplyr::filter(.data[[start_col]] %within% this_period)
   }
 }
 

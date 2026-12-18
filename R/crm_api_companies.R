@@ -248,7 +248,7 @@ create_crm_company <- function(headers, df) {
       )
       all_responses <- bind_rows(all_responses, company_tibble)
     } else {
-      warning(paste0("⚠️ Failed to create company '", df$company_name[p],
+      warning(paste0("\u26a0\ufe0f Failed to create company '", df$company_name[p],
                      "' - Status: ", httr::status_code(response)))
     }
   }
@@ -304,7 +304,7 @@ update_crm_company <- function(headers, df) {
 
     # Check if we have any updates
     if (length(company_data$company) == 0) {
-      warning(paste0("⚠️ No company data to update for row ", p, ", skipping"))
+      warning(paste0("\u26a0\ufe0f No company data to update for row ", p, ", skipping"))
       next
     }
 
@@ -321,7 +321,7 @@ update_crm_company <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 201, 204)) {
-      warning(paste0("⚠️ Failed to update company ID ", df$attachable_id[p],
+      warning(paste0("\u26a0\ufe0f Failed to update company ID ", df$attachable_id[p],
                      " - Status: ", httr::status_code(response)))
     }
   }

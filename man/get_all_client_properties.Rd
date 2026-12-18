@@ -19,7 +19,9 @@ get_all_client_properties(
 
 \item{billomatID}{please provide your billomat ID here}
 
-\item{per_page}{how many entries per page to get}
+\item{billomatDB}{the connection to the local billomat db}
+
+\item{encryption_key_db}{the key the entries are encrypted with}
 }
 \description{
 this function downloads all client properties and saves them in the billomat db

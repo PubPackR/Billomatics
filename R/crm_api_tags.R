@@ -158,7 +158,7 @@ add_crm_tag <- function(headers, df) {
       )
       all_responses <- bind_rows(all_responses, tag_tibble)
     } else {
-      warning(paste0("⚠️ Failed to add tag '", df$field_name[p],
+      warning(paste0("\u26a0\ufe0f Failed to add tag '", df$field_name[p],
                      "' to ID ", df$attachable_id[p],
                      " - Status: ", httr::status_code(response)))
     }
@@ -225,7 +225,7 @@ remove_crm_tag <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 204)) {
-      warning(paste0("⚠️ Failed to remove tag ID ", df$custom_fields_id[r],
+      warning(paste0("\u26a0\ufe0f Failed to remove tag ID ", df$custom_fields_id[r],
                      " from ", df$attachable_type[r], " ID ", df$attachable_id[r],
                      " - Status: ", httr::status_code(response)))
     }

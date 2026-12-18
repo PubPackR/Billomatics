@@ -11,9 +11,9 @@ post_all_invoice_items(df_items, billomatApiKey, billomatID)
 \item{df_items}{the df containing the items that should be part of the respective invoice already posted.
 The df must contain the invoice_id}
 
-\item{billomatID}{the billomat ID}
+\item{billomatApiKey}{The Billomat API key.}
 
-\item{billomat_api_key}{The Billomat API key.}
+\item{billomatID}{the billomat ID}
 }
 \value{
 The function returns a tibble with the posted confirmation_id and invoice_id

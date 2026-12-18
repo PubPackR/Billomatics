@@ -28,6 +28,7 @@ Wired into the following mutating CRM API functions:
 \item add_contact_details, remove_contact_details
 \item update_crm_person, delete_crm_person
 \item update_crm_position, create_crm_position
+\item create_crm_task
 }
 
 NOT PROTECTED (no attachable_id available — caller must filter upstream):

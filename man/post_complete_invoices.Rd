@@ -14,10 +14,12 @@ post_complete_invoices(
 \arguments{
 \item{billomatID}{the billomat ID}
 
-\item{df_items}{the df containing the items that should be part of the respective invoice already posted.
-The df must contain the invoice_id}
+\item{billomatApiKey}{The Billomat API key.}
 
-\item{billomat_api_key}{The Billomat API key.}
+\item{confirmations2post_df}{a df with all the confirmations that will be posted as invoices}
+
+\item{confirmations2post_items_df}{a df with the items of these confirmations; it is joined to the posted
+invoices by confirmation_id and invoice_date}
 }
 \value{
 The functions returns a tibble with all posted ids

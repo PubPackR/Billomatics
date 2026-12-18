@@ -8,6 +8,8 @@ read_shiny_data(file, path_to_shiny_files = "../../base-data/shiny_files")
 }
 \arguments{
 \item{file}{The file path relative to path_to_shiny_files/name_of_the_app}
+
+\item{path_to_shiny_files}{The folder that holds a folder per app. Default is "../../base-data/shiny_files".}
 }
 \value{
 The R object that was stored in the file

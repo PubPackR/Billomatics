@@ -16,8 +16,6 @@ fetch_header_httr2(
 \item{billomatApiKey}{please provide your billomat Api key here}
 
 \item{billomatID}{please provide your billomat ID here}
-
-\item{page}{how many entries per page to get}
 }
 \value{
 the call returns a list with the header information

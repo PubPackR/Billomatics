@@ -15,7 +15,9 @@ curl_fetch_header(
 \arguments{
 \item{content}{the name of the tables you are interested in, this is one string}
 
-\item{page}{how many entries per page to get}
+\item{page}{which page to get}
+
+\item{per_page}{how many entries per page to get}
 
 \item{billomatApiKey}{please provide your billomat Api key here}
 

@@ -14,6 +14,8 @@ get_tables_billomat(
 \item{db_table_name}{the name of the table you are interested in}
 
 \item{billomatDB}{the path to the billomat db}
+
+\item{encryption_key_db}{the key the entries are encrypted with}
 }
 \value{
 the data from the DB as dataframe

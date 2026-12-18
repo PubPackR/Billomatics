@@ -21,13 +21,23 @@ post_single_invoice(
 \arguments{
 \item{billomatID}{the billomat ID#'}
 
+\item{billomatApiKey}{The Billomat API key.}
+
 \item{endpoint}{The endpoint you want to post (e.g., "invoices", "clients", etc.). Always resource in plural!}
 
-\item{billomat_api_key}{The Billomat API key.}
+\item{client_id}{The Billomat id of the client the invoice goes to.}
 
-\item{entity_id}{The entity id of your object. Findable in the URL.}
+\item{contact_id}{The Billomat id of the client's contact.}
 
-\item{...}{Additional values corresponding to the resource (see Billomat API documentation).}
+\item{confirmation_id}{The Billomat id of the confirmation the invoice is made from.}
+
+\item{invoice_intro}{The intro text of the invoice.}
+
+\item{reduction}{The reduction on the whole invoice.}
+
+\item{invoice_date}{The date of the invoice.}
+
+\item{note}{The note on the invoice. Default is empty.}
 }
 \value{
 returns a list containing the invoice_id, confirmation_id and invoice_date

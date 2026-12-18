@@ -2,7 +2,6 @@
 
 #' get_alternative_debitor
 #' This function takes the billing information provided and extracts the Debitor or deviating recipient
-#' @param df_positions The dataframe with all the positions
 #' @param Information_bill_df The dataframe containing the information about billing details from comments and document
 #' @return The function returns a df with all Debitors and their document id
 #' @export
@@ -25,7 +24,6 @@ get_alternative_debitor <- function(Information_bill_df) {
 
 #' get_deviating_invoice_recipient
 #' This function takes the billing information provided and extracts the Debitor or deviating recipient
-#' @param df_positions The dataframe with all the positions
 #' @param Information_bill_df The dataframe containing the information about billing details from comments and document
 #' @return The function returns a df with all deviating Debitors and their document id
 #' @export
@@ -34,16 +32,19 @@ get_deviating_invoice_recipient <- function(Information_bill_df) {
   Information_bill_df <- Information_bill_df %>%
     mutate(key = str_replace_all(key, "Abweichender", "abweichender"))
 
-  if ("abweichender Rechnungsempfänger" %in% unique(Information_bill_df$key)) {
+  # The key "abweichender Rechnungsempfänger" becomes a column; R code may only hold its umlaut as an escape
+  recipient_col <- "abweichender Rechnungsempf\u00e4nger"
+
+  if (recipient_col %in% unique(Information_bill_df$key)) {
     # If a deviating invoice recipient besided the main debitor is passed via the comments
     Information_bill_df %>%
-      filter(key == "abweichender Rechnungsempfänger") %>%
+      filter(key == recipient_col) %>%
       pivot_wider(id_cols = document_id,
                   values_from = value,
                   names_from = key) %>%
-      mutate(`abweichender Rechnungsempfänger` = as.numeric(`abweichender Rechnungsempfänger`))
+      mutate(!!recipient_col := as.numeric(.data[[recipient_col]]))
   } else {
-    tibble(`abweichender Rechnungsempfänger` = as.numeric(NA),
+    tibble(!!recipient_col := as.numeric(NA),
            document_id = as.numeric(NA))
   }
 }
@@ -62,8 +63,9 @@ create_invoice_recipient <- function(df_positions,
   df_positions %>%
     mutate(document_id = as.character(document_id),
            Auftraggeber_customer = as.numeric(.data[[varname_debitor]]),
-           Rechnungs_empfänger_billto_party = coalesce(as.numeric(.data[[varname_dev_invoice_recipient]]),
-                                                       as.numeric(.data[[varname_debitor]])))
+           # The column is "Rechnungs_empfänger_billto_party"; R code may only hold the umlaut as an escape
+           "Rechnungs_empf\u00e4nger_billto_party" = coalesce(as.numeric(.data[[varname_dev_invoice_recipient]]),
+                                                              as.numeric(.data[[varname_debitor]])))
 }
 
 
@@ -122,15 +124,15 @@ create_header_billing_info_text <- function(df_positions,
 
   #### truncating the fields length
   fields_with_billing_information <-  df_information_bill %>%
-    filter(!str_detect(key, "Versand|ddresse|Zahlungsziel|Rechnungsempfänger|Debitor")) %>%
+    filter(!str_detect(key, "Versand|ddresse|Zahlungsziel|Rechnungsempf\u00e4nger|Debitor")) %>%
     mutate(key = str_replace_all(
       key,
       pattern = c(
         "Ansprechpartner" = "ASP",
         "Auftrags" = "Auftr.",
         "Kostenstelle" = "Kstst.",
-        "Leistungsempfänger" = "Lstgsempf.",
-        "Marketing für" = "Marketing f."
+        "Leistungsempf\u00e4nger" = "Lstgsempf.",
+        "Marketing f\u00fcr" = "Marketing f."
       )
     ))
 

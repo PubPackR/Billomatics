@@ -31,14 +31,14 @@ get_asana_task_details <- function(task_id, api_token, logger) {
       req_auth_bearer_token(token = api_token) |>
       req_perform(),
     error = function(e) {
-      error(logger, paste("❌ Network error while retrieving task details:", e$message))
+      error(logger, paste("\u274c Network error while retrieving task details:", e$message))
       return(NULL)
     }
   )
 
   # If we got NULL here, a network error occurred
   if (is.null(resp)) {
-    error(logger, paste("🚫 No response received from Asana API for task ID:", task_id))
+    error(logger, paste("\U0001f6ab No response received from Asana API for task ID:", task_id))
     return(NULL)
   }
 
@@ -53,11 +53,11 @@ get_asana_task_details <- function(task_id, api_token, logger) {
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: The task ID may be invalid.",
-      "401" = "❌ Unauthorized: Invalid or missing API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to access the task.",
-      "404" = "❌ Not Found: Task does not exist or is inaccessible.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: The task ID may be invalid.",
+      "401" = "\u274c Unauthorized: Invalid or missing API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to access the task.",
+      "404" = "\u274c Not Found: Task does not exist or is inaccessible.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     error(logger, paste(error_message, "| Response body:", resp_body_string(resp)))
     return(NULL)
@@ -152,20 +152,20 @@ get_asana_tasks_in_section <- function(section_gid, api_token, logger, limit = 1
         req_error(is_error = function(resp) FALSE) |>
         req_perform()
     }, error = function(e) {
-      error(logger, paste("❌ Network error while fetching tasks:", e$message))
+      error(logger, paste("\u274c Network error while fetching tasks:", e$message))
       return(NULL)
     })
 
     # Handle null response (network failure)
     if (is.null(resp)) {
-      error(logger, "🚫 Request failed. No response received from Asana API.")
+      error(logger, "\U0001f6ab Request failed. No response received from Asana API.")
       return(NULL)
     }
 
     # Check HTTP response status
     status_code <- resp_status(resp)
     if (status_code != 200) {
-      error(logger, paste("❌ API Error (HTTP", status_code, "):", resp_body_string(resp)))
+      error(logger, paste("\u274c API Error (HTTP", status_code, "):", resp_body_string(resp)))
       return(NULL)
     }
 
@@ -215,7 +215,7 @@ get_asana_project_sections <- function(project_id, api_token, logger = NULL) {
   # Check response status
   if (httr::status_code(response) != 200) {
     error_message <- paste(
-      "❌ Failed to retrieve sections for project:", project_id,
+      "\u274c Failed to retrieve sections for project:", project_id,
       "- Status code:", httr::status_code(response),
       "- Response:", httr::content(response, "text", encoding = "UTF-8")
     )
@@ -228,7 +228,7 @@ get_asana_project_sections <- function(project_id, api_token, logger = NULL) {
 
   # Return NULL if no sections found
   if (length(sections_data) == 0) {
-    if (!is.null(logger)) warn(logger, paste("⚠️ No sections found for project:", project_id))
+    if (!is.null(logger)) warn(logger, paste("\u26a0\ufe0f No sections found for project:", project_id))
     return(NULL)
   }
 
@@ -239,7 +239,7 @@ get_asana_project_sections <- function(project_id, api_token, logger = NULL) {
     stringsAsFactors = FALSE
   )
 
-  if (!is.null(logger)) info(logger, paste("✅ Retrieved", nrow(sections_df), "sections for project:", project_id))
+  if (!is.null(logger)) info(logger, paste("\u2705 Retrieved", nrow(sections_df), "sections for project:", project_id))
 
   return(sections_df)
 }
@@ -255,6 +255,7 @@ get_asana_project_sections <- function(project_id, api_token, logger = NULL) {
 #' Gets all tasks templates of a project
 #'
 #' @param project_id The GID of the project
+#' @param asana_token The Asana token (bearer)
 #' @param logger The logger object
 #' @return task templates of the project
 #' @export
@@ -275,14 +276,14 @@ get_asana_task_templates <- function(project_id, asana_token, logger) {
       )
     },
     error = function(e) {
-      error(logger, paste("❌ Network error while fetching task templates:", e$message))
+      error(logger, paste("\u274c Network error while fetching task templates:", e$message))
       return(NULL)
     }
   )
 
   # Handle response if request fails
   if (is.null(response)) {
-    warn(logger, paste("⚠️ No response received for project_id:", project_id))
+    warn(logger, paste("\u26a0\ufe0f No response received for project_id:", project_id))
     return(NULL)
   }
 
@@ -294,7 +295,7 @@ get_asana_task_templates <- function(project_id, asana_token, logger) {
     templates <- fromJSON(response_body)$data
     return(templates)
   } else {
-    error(logger, paste("❌ Failed to fetch task templates. HTTP", status_code, "- Response:", response_body))
+    error(logger, paste("\u274c Failed to fetch task templates. HTTP", status_code, "- Response:", response_body))
     return(NULL)
   }
 }
@@ -322,14 +323,14 @@ get_asana_task_template_details <- function(task_template_gid, asana_token, logg
         req_perform()
     },
     error = function(e) {
-      error(logger, paste("❌ Network error while fetching template:", e$message))
+      error(logger, paste("\u274c Network error while fetching template:", e$message))
       return(NULL)
     }
   )
 
   # Return NULL if request failed
   if (is.null(response)) {
-    warn(logger, paste("⚠️ No response received for template_gid:", task_template_gid))
+    warn(logger, paste("\u26a0\ufe0f No response received for template_gid:", task_template_gid))
     return(NULL)
   }
 
@@ -341,7 +342,7 @@ get_asana_task_template_details <- function(task_template_gid, asana_token, logg
     template_details <- resp_body_json(response)$data
     return(template_details)
   } else {
-    error(logger, paste("❌ Failed to fetch template details. HTTP", status_code, "- Response:", response_body))
+    error(logger, paste("\u274c Failed to fetch template details. HTTP", status_code, "- Response:", response_body))
     return(NULL)
   }
 }
@@ -385,14 +386,14 @@ get_asana_task_template_details_with_nested_subtasks <- function(task_template_g
         req_perform()
     },
     error = function(e) {
-      error(logger, paste("❌ Network error while fetching template:", e$message))
+      error(logger, paste("\u274c Network error while fetching template:", e$message))
       return(NULL)
     }
   )
 
   # Return NULL if request failed
   if (is.null(response)) {
-    warn(logger, paste("⚠️ No response received for template_gid:", task_template_gid))
+    warn(logger, paste("\u26a0\ufe0f No response received for template_gid:", task_template_gid))
     return(NULL)
   }
 
@@ -404,7 +405,7 @@ get_asana_task_template_details_with_nested_subtasks <- function(task_template_g
     template_details <- resp_body_json(response)$data
     return(template_details)
   } else {
-    error(logger, paste("❌ Failed to fetch template details. HTTP", status_code, "- Response:", response_body))
+    error(logger, paste("\u274c Failed to fetch template details. HTTP", status_code, "- Response:", response_body))
     return(NULL)
   }
 }
@@ -432,14 +433,14 @@ get_asana_subtasks <- function(task_id, api_token, logger) {
       req_auth_bearer_token(token = api_token) |>
       req_perform(),
     error = function(e) {
-      error(logger, paste("❌ Network error while retrieving subtasks:", e$message))
+      error(logger, paste("\u274c Network error while retrieving subtasks:", e$message))
       return(NULL)
     }
   )
 
   # If no response, log and return NULL
   if (is.null(resp)) {
-    error(logger, paste("🚫 No response received from Asana API for task ID:", task_id))
+    error(logger, paste("\U0001f6ab No response received from Asana API for task ID:", task_id))
     return(NULL)
   }
 
@@ -451,7 +452,7 @@ get_asana_subtasks <- function(task_id, api_token, logger) {
     # Parse JSON response and extract subtasks
     response_data <- fromJSON(resp_body_string(resp))
     if (length(response_data$data) == 0) {
-      info(logger, paste("ℹ️ No subtasks found for task ID:", task_id))
+      info(logger, paste("\u2139\ufe0f No subtasks found for task ID:", task_id))
       return(NULL)
     }
     return(response_data$data)
@@ -459,11 +460,11 @@ get_asana_subtasks <- function(task_id, api_token, logger) {
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: The task ID may be invalid.",
-      "401" = "❌ Unauthorized: Invalid or missing API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to access the task's subtasks.",
-      "404" = "❌ Not Found: Task does not exist or is inaccessible.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: The task ID may be invalid.",
+      "401" = "\u274c Unauthorized: Invalid or missing API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to access the task's subtasks.",
+      "404" = "\u274c Not Found: Task does not exist or is inaccessible.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     error(logger, paste(error_message, "| Response body:", resp_body_string(resp)))
     return(NULL)
@@ -489,7 +490,7 @@ create_asana_subtask <- function(parent_task_gid, subtask_name, api_token, logge
 
   # Input validation
   if (is.null(parent_task_gid) || is.null(subtask_name)) {
-    error(logger, "❌ Error: 'parent_task_gid' and 'subtask_name' are required.")
+    error(logger, "\u274c Error: 'parent_task_gid' and 'subtask_name' are required.")
     return(NULL)
   }
 
@@ -514,14 +515,14 @@ create_asana_subtask <- function(parent_task_gid, subtask_name, api_token, logge
       req_body_json(body) |>
       req_perform(),
     error = function(e) {
-      error(logger, paste("❌ Network error while creating subtask:", e$message))
+      error(logger, paste("\u274c Network error while creating subtask:", e$message))
       return(NULL)
     }
   )
 
   # Handle null response
   if (is.null(resp)) {
-    error(logger, "🚫 Request failed. No response received from Asana API.")
+    error(logger, "\U0001f6ab Request failed. No response received from Asana API.")
     return(NULL)
   }
 
@@ -535,11 +536,11 @@ create_asana_subtask <- function(parent_task_gid, subtask_name, api_token, logge
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: Invalid input data.",
-      "401" = "❌ Unauthorized: Invalid or missing API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to create subtask.",
-      "404" = "❌ Not Found: Parent task ID may be incorrect.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: Invalid input data.",
+      "401" = "\u274c Unauthorized: Invalid or missing API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to create subtask.",
+      "404" = "\u274c Not Found: Parent task ID may be incorrect.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     error(logger, paste(error_message, "| Response body:", response_body))
     return(NULL)
@@ -579,7 +580,7 @@ check_asana_tag_exists_in_workspace <- function(tag_gid, api_token, logger) {
     return(FALSE)
   } else {
     # Log other status codes as unexpected
-    error(logger, paste("⚠️ Unexpected error (HTTP", status_code, "):", resp_body_string(resp)))
+    error(logger, paste("\u26a0\ufe0f Unexpected error (HTTP", status_code, "):", resp_body_string(resp)))
     return(NA)
   }
 }
@@ -620,10 +621,10 @@ add_asana_tag_to_task <- function(task_gid, tag_gid, api_token, logger) {
   response_body <- resp_body_string(resp)
 
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully added tag", tag_gid, "to task", task_gid))
+    info(logger, paste("\u2705 Successfully added tag", tag_gid, "to task", task_gid))
     return(TRUE)
   } else {
-    error(logger, paste("❌ Error (HTTP", status_code, ") while adding tag", tag_gid, "to task", task_gid, ":",
+    error(logger, paste("\u274c Error (HTTP", status_code, ") while adding tag", tag_gid, "to task", task_gid, ":",
                         response_body))
     return(FALSE)
   }
@@ -666,19 +667,21 @@ create_asana_tag <- function(workspace_id, tag_name, asana_token, logger) {
 
     # Correct extraction of the tag ID (GID)
     tag_id <- tryCatch(content$data$gid, error = function(e) {
-      error(logger, paste("⚠️ Tag created but unable to extract tag ID. Error:", e$message))
+      error(logger, paste("\u26a0\ufe0f Tag created but unable to extract tag ID. Error:", e$message))
       return(NULL)
     })
 
     if (!is.null(tag_id)) {
-      info(logger, paste("✅ Successfully created tag '{tag_name}' in workspace {workspace_id} with ID {tag_id}."))
+      info(logger, paste("\u2705 Successfully created tag '{tag_name}' in workspace {workspace_id} with ID {tag_id}."))
       return(tag_id)
     } else {
-      warn(logger, paste("⚠️ Tag '{tag_name}' created but unable to extract tag ID."))
+      warn(logger, paste("\u26a0\ufe0f Tag '{tag_name}' created but unable to extract tag ID."))
       return(NULL)
     }
   } else {
-    error(logger, paste("❌ Failed to create tag '{tag_name}' in workspace {workspace_id}. Status code:", status_code))
+    error(logger, paste(
+      "\u274c Failed to create tag '{tag_name}' in workspace {workspace_id}. Status code:", status_code
+    ))
     error(logger, paste("Response body:", response_body))
     return(NULL)
   }
@@ -763,10 +766,10 @@ rename_asana_tag <- function(tag_id, new_name, asana_token, logger) {
   response_body <- resp_body_string(response)
 
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully renamed tag", tag_id, "to", new_name))
+    info(logger, paste("\u2705 Successfully renamed tag", tag_id, "to", new_name))
     return(TRUE)
   } else {
-    error(logger, paste("❌ Failed to rename tag", tag_id, "to", new_name, ". Status code:", status_code))
+    error(logger, paste("\u274c Failed to rename tag", tag_id, "to", new_name, ". Status code:", status_code))
     error(logger, paste("Response body:", response_body))
     return(FALSE)
   }
@@ -780,6 +783,7 @@ rename_asana_tag <- function(tag_id, new_name, asana_token, logger) {
 #'
 #' @param tag_id Tag id to delete
 #' @param asana_key Asana key (bearer) for the asana board
+#' @param request_func The function that sends the request. Default is `httr::DELETE`.
 #' @return Logical. TRUE on success, FALSE on failure
 #' @export
 delete_asana_tag <- function(tag_id, asana_key, request_func = DELETE) {
@@ -798,14 +802,14 @@ delete_asana_tag <- function(tag_id, asana_key, request_func = DELETE) {
 
   # error handling
   if (response$status_code >= 400) {
-    warning("❌ API Error: Failed to delete tag: ", tag_id,
+    warning("\u274c API Error: Failed to delete tag: ", tag_id,
             "\nStatus Code: ", httr::status_code(response),
             "\nResponse: ", httr::content(response, as = "text", encoding = "UTF-8"))
     return(FALSE)
   }
 
   # Return TRUE on success
-  print(paste("✅ Tag deleted: ", tag_id))
+  print(paste("\u2705 Tag deleted: ", tag_id))
   TRUE
 }
 
@@ -851,7 +855,7 @@ update_asana_task_date <- function(task_id, custom_field_gid, date, api_token, l
 
   # Validate the date format
   if (!grepl("^\\d{4}-\\d{2}-\\d{2}$", date)) {
-    error(logger, "❌ Invalid date format. Please use 'YYYY-MM-DD'.")
+    error(logger, "\u274c Invalid date format. Please use 'YYYY-MM-DD'.")
     return(FALSE)
   }
 
@@ -876,13 +880,13 @@ update_asana_task_date <- function(task_id, custom_field_gid, date, api_token, l
       req_error(is_error = function(resp) FALSE) |>
       req_perform()
   }, error = function(e) {
-    error(logger, paste("❌ Network error while updating custom field date:", e$message))
+    error(logger, paste("\u274c Network error while updating custom field date:", e$message))
     return(NULL)
   })
 
   # Handle null response (network failure)
   if (is.null(resp)) {
-    error(logger, "🚫 Request failed. No response from Asana API.")
+    error(logger, "\U0001f6ab Request failed. No response from Asana API.")
     return(FALSE)
   }
 
@@ -892,17 +896,17 @@ update_asana_task_date <- function(task_id, custom_field_gid, date, api_token, l
 
   # Process response
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully updated date custom field", custom_field_gid, "for task ID:", task_id,
+    info(logger, paste("\u2705 Successfully updated date custom field", custom_field_gid, "for task ID:", task_id,
                        "to", date))
     return(TRUE)
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: Invalid data or task ID.",
-      "401" = "❌ Unauthorized: Invalid API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to update the task.",
-      "404" = "❌ Not Found: Task ID or custom field ID may be incorrect.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: Invalid data or task ID.",
+      "401" = "\u274c Unauthorized: Invalid API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to update the task.",
+      "404" = "\u274c Not Found: Task ID or custom field ID may be incorrect.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     error(logger, paste(error_message, "| Response body:", response_body))
     return(FALSE)
@@ -945,7 +949,7 @@ update_asana_custom_field_with_options <- function(task_id, api_token, custom_fi
       req_error(is_error = function(resp) FALSE) |>
       req_perform()
   }, error = function(e) {
-    error(logger, paste("❌ Network error while updating custom field:", e$message))
+    error(logger, paste("\u274c Network error while updating custom field:", e$message))
     return(NULL)
   })
 
@@ -953,7 +957,7 @@ update_asana_custom_field_with_options <- function(task_id, api_token, custom_fi
 
   # Handle null response (request failure)
   if (is.null(resp)) {
-    error(logger, "🚫 Request failed. No response from Asana API.")
+    error(logger, "\U0001f6ab Request failed. No response from Asana API.")
     return(FALSE)
   }
 
@@ -963,16 +967,16 @@ update_asana_custom_field_with_options <- function(task_id, api_token, custom_fi
 
   # Handle successful and unsuccessful responses
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully updated custom field", custom_field_gid, "for task ID:", task_id))
+    info(logger, paste("\u2705 Successfully updated custom field", custom_field_gid, "for task ID:", task_id))
     return(TRUE)
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: Invalid data or task ID.",
-      "401" = "❌ Unauthorized: Invalid API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to update the task.",
-      "404" = "❌ Not Found: Task ID or custom field ID may be incorrect.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: Invalid data or task ID.",
+      "401" = "\u274c Unauthorized: Invalid API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to update the task.",
+      "404" = "\u274c Not Found: Task ID or custom field ID may be incorrect.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     error(logger, paste(error_message, "| Response body:", response_body))
     return(FALSE)
@@ -1011,29 +1015,29 @@ update_asana_custom_field <- function(task_gid, custom_field_gid, new_value, api
         req_perform()
     },
     error = function(e) {
-      error(logger, paste("❌ Network error while updating custom field:", e$message))
+      error(logger, paste("\u274c Network error while updating custom field:", e$message))
       return(NULL)
     }
   )
 
   # Handle the response
   if (is.null(resp)) {
-    error(logger, "🚫 Request failed. No response received from Asana API.")
+    error(logger, "\U0001f6ab Request failed. No response received from Asana API.")
     return(FALSE)
   }
 
   status_code <- resp_status(resp)
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully updated custom field for task ID:", task_gid))
+    info(logger, paste("\u2705 Successfully updated custom field for task ID:", task_gid))
     return(TRUE)
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: Invalid task ID or data.",
-      "401" = "❌ Unauthorized: Invalid",
-      "403" = "❌ Forbidden: Insufficient permissions to update the task.",
-      "404" = "❌ Not Found: Task ID may be incorrect or inaccessible.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: Invalid task ID or data.",
+      "401" = "\u274c Unauthorized: Invalid",
+      "403" = "\u274c Forbidden: Insufficient permissions to update the task.",
+      "404" = "\u274c Not Found: Task ID may be incorrect or inaccessible.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
 
     return(FALSE)
@@ -1058,7 +1062,7 @@ set_asana_due_date <- function(task_gid, due_date, api_token, logger) {
 
   # Validate the due date format
   if (!grepl("^\\d{4}-\\d{2}-\\d{2}$", due_date)) {
-    error(logger, "❌ Invalid due date format. Use 'YYYY-MM-DD'.")
+    error(logger, "\u274c Invalid due date format. Use 'YYYY-MM-DD'.")
     return(FALSE)
   }
 
@@ -1082,14 +1086,14 @@ set_asana_due_date <- function(task_gid, due_date, api_token, logger) {
         req_perform()
     },
     error = function(e) {
-      error(logger, paste("❌ Network error while updating due date:", e$message))
+      error(logger, paste("\u274c Network error while updating due date:", e$message))
       return(NULL)
     }
   )
 
   # Handle the response
   if (is.null(resp)) {
-    error(logger, "🚫 Request failed. No response received from Asana API.")
+    error(logger, "\U0001f6ab Request failed. No response received from Asana API.")
     return(FALSE)
   }
 
@@ -1097,16 +1101,16 @@ set_asana_due_date <- function(task_gid, due_date, api_token, logger) {
   response_body <- resp_body_string(resp)
 
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully updated due date for task ID:", task_gid, "to", due_date))
+    info(logger, paste("\u2705 Successfully updated due date for task ID:", task_gid, "to", due_date))
     return(TRUE)
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: Invalid task ID or date.",
-      "401" = "❌ Unauthorized: Invalid API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to update the task.",
-      "404" = "❌ Not Found: Task ID may be incorrect or inaccessible.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: Invalid task ID or date.",
+      "401" = "\u274c Unauthorized: Invalid API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to update the task.",
+      "404" = "\u274c Not Found: Task ID may be incorrect or inaccessible.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     error(logger, paste(error_message, "| Response body:", response_body))
     return(FALSE)
@@ -1143,7 +1147,7 @@ get_asana_task_assignee_from_url <- function(api_token, task_url, logger) {
       add_headers(Authorization = paste("Bearer", api_token))
     )
   }, error = function(e) {
-    error(logger, paste("❌ Failed to send request. Error:", e$message))
+    error(logger, paste("\u274c Failed to send request. Error:", e$message))
     return(NULL)
   })
 
@@ -1154,7 +1158,7 @@ get_asana_task_assignee_from_url <- function(api_token, task_url, logger) {
 
   # 4. Check for HTTP error codes
   if (http_error(res)) {
-    error(logger, paste("❌ HTTP error occurred:", status_code(res), content(res, as = "text")))
+    error(logger, paste("\u274c HTTP error occurred:", status_code(res), content(res, as = "text")))
     return(NULL)
   }
 
@@ -1162,7 +1166,7 @@ get_asana_task_assignee_from_url <- function(api_token, task_url, logger) {
   parsed <- tryCatch({
     content(res, as = "parsed")
   }, error = function(e) {
-    error(logger, paste("❌ Failed to parse response. Error:", e$message))
+    error(logger, paste("\u274c Failed to parse response. Error:", e$message))
     return(NULL)
   })
 
@@ -1199,13 +1203,13 @@ get_asana_task_assignee <- function(task_id, api_token, logger) {
       req_error(is_error = function(resp) FALSE) |>  # Prevent auto error throwing
       req_perform()
   }, error = function(e) {
-    error(logger, paste("⚠️ Network error while checking task:", e$message))
+    error(logger, paste("\u26a0\ufe0f Network error while checking task:", e$message))
     return(NULL)
   })
 
   # Handle request-level errors
   if (is.null(resp)) {
-    error(logger, "🚫 Failed to connect to Asana API. Check your network or API token.")
+    error(logger, "\U0001f6ab Failed to connect to Asana API. Check your network or API token.")
     return(FALSE)
   }
 
@@ -1217,11 +1221,11 @@ get_asana_task_assignee <- function(task_id, api_token, logger) {
   if (status_code != 200) {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: Check the task ID.",
-      "401" = "❌ Unauthorized: Invalid or missing API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to access the task.",
-      "404" = "❌ Not Found: Task ID may be incorrect or inaccessible.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: Check the task ID.",
+      "401" = "\u274c Unauthorized: Invalid or missing API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to access the task.",
+      "404" = "\u274c Not Found: Task ID may be incorrect or inaccessible.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     error(logger, paste("HTTP Error:", error_message, "| Response body:", response_body))
     return(FALSE)
@@ -1231,7 +1235,7 @@ get_asana_task_assignee <- function(task_id, api_token, logger) {
   parsed_response <- tryCatch({
     fromJSON(response_body)
   }, error = function(e) {
-    error(logger, paste("❌ Failed to parse API response. Error:", e$message))
+    error(logger, paste("\u274c Failed to parse API response. Error:", e$message))
     return(NULL)
   })
 
@@ -1278,13 +1282,13 @@ update_asana_task_assignee <- function(task_id, assignee_gid, workspace_id, api_
       req_error(is_error = function(resp) FALSE) |>  # Prevent automatic error throwing
       req_perform()
   }, error = function(e) {
-    error(logger, paste("❌ Network error while updating assignee:", e$message))
+    error(logger, paste("\u274c Network error while updating assignee:", e$message))
     return(NULL)
   })
 
   # Exit if request failed
   if (is.null(resp)) {
-    error(logger, "🚫 Failed to send request to Asana API.")
+    error(logger, "\U0001f6ab Failed to send request to Asana API.")
     return(FALSE)
   }
 
@@ -1294,16 +1298,16 @@ update_asana_task_assignee <- function(task_id, assignee_gid, workspace_id, api_
 
   # Handle the response
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully updated assignee for task ID:", task_id, "to assignee GID:", assignee_gid))
+    info(logger, paste("\u2705 Successfully updated assignee for task ID:", task_id, "to assignee GID:", assignee_gid))
     return(TRUE)
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: Invalid data or task ID.",
-      "401" = "❌ Unauthorized: Invalid or missing API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to update the task.",
-      "404" = "❌ Not Found: Task ID may be incorrect or inaccessible.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: Invalid data or task ID.",
+      "401" = "\u274c Unauthorized: Invalid or missing API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to update the task.",
+      "404" = "\u274c Not Found: Task ID may be incorrect or inaccessible.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     error(logger, paste(error_message, "| Response body:", response_body))
     return(FALSE)
@@ -1362,12 +1366,12 @@ create_asana_task <- function(project_gid, task_name, notes = NULL, api_token, l
       req_error(is_error = function(resp) FALSE) |>
       req_perform()
   }, error = function(e) {
-    .log("error", paste("❌ Network error while creating Asana task:", e$message))
+    .log("error", paste("\u274c Network error while creating Asana task:", e$message))
     return(NULL)
   })
 
   if (is.null(resp)) {
-    .log("error", "🚫 No response received from Asana API when creating task.")
+    .log("error", "\U0001f6ab No response received from Asana API when creating task.")
     return(NULL)
   }
 
@@ -1377,16 +1381,16 @@ create_asana_task <- function(project_gid, task_name, notes = NULL, api_token, l
   if (status_code == 201) {
     parsed <- fromJSON(response_body)
     task_gid <- parsed$data$gid
-    .log("info", paste("✅ Asana task created:", task_name, "| GID:", task_gid))
+    .log("info", paste("\u2705 Asana task created:", task_name, "| GID:", task_gid))
     return(task_gid)
   } else {
     error_message <- switch(
       as.character(status_code),
-      "400" = "❌ Bad Request: Invalid task data.",
-      "401" = "❌ Unauthorized: Invalid or missing API token.",
-      "403" = "❌ Forbidden: Insufficient permissions to create tasks.",
-      "404" = "❌ Not Found: Project GID may be incorrect.",
-      paste0("❌ Unexpected error (HTTP ", status_code, ").")
+      "400" = "\u274c Bad Request: Invalid task data.",
+      "401" = "\u274c Unauthorized: Invalid or missing API token.",
+      "403" = "\u274c Forbidden: Insufficient permissions to create tasks.",
+      "404" = "\u274c Not Found: Project GID may be incorrect.",
+      paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
     .log("error", paste(error_message, "| Response body:", response_body))
     return(NULL)
@@ -1426,13 +1430,13 @@ move_asana_task_to_section <- function(task_id, section_id, api_token, logger) {
       req_body_json(body, auto_unbox = TRUE) |>
       req_perform()
   }, error = function(e) {
-    error(logger, paste("❌ Network error while moving task:", e$message))
+    error(logger, paste("\u274c Network error while moving task:", e$message))
     return(NULL)
   })
 
   # Handle null response (network failure)
   if (is.null(resp)) {
-    error(logger, paste("🚫 No response received from Asana API when moving task:", task_id))
+    error(logger, paste("\U0001f6ab No response received from Asana API when moving task:", task_id))
     return(FALSE)
   }
 
@@ -1441,11 +1445,11 @@ move_asana_task_to_section <- function(task_id, section_id, api_token, logger) {
   response_body <- resp_body_string(resp)
 
   if (status_code == 200) {
-    info(logger, paste("✅ Successfully moved task", task_id, "to section", section_id))
+    info(logger, paste("\u2705 Successfully moved task", task_id, "to section", section_id))
     return(TRUE)
   } else {
     error(logger, paste(
-      "❌ Failed to move task", task_id, "to section", section_id,
+      "\u274c Failed to move task", task_id, "to section", section_id,
       "- Status code:", status_code, "- Response:", response_body
     ))
     return(FALSE)

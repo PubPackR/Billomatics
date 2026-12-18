@@ -2,8 +2,7 @@
 % Please edit documentation in R/call_billomat.R
 \name{retrieve_and_store_db}
 \alias{retrieve_and_store_db}
-\title{extract_xml
-this function extracts a all entries from an xml}
+\title{retrieve_and_store_db}
 \usage{
 retrieve_and_store_db(
   content,
@@ -14,14 +13,17 @@ retrieve_and_store_db(
 )
 }
 \arguments{
-\item{data}{the name of the entry in an xml you are interested in}
+\item{content}{the name of the table you are interested in, this is one string}
 
-\item{list_num}{the index ot the list which contains the data}
-}
-\value{
-the call returns a dataframe which contains the id of the entry and all information in one long df
+\item{billomatApiKey}{please provide your billomat Api key here}
+
+\item{billomatID}{please provide your billomat ID here}
+
+\item{billomatDB}{the connection to the local billomat db}
+
+\item{encryption_key_db}{the key the entries are encrypted with}
 }
 \description{
-extract_xml
-this function extracts a all entries from an xml
+this function pulls a table from the Billomat API and stores it in the local Billomat db. The data is encrypted
+entry wise with symmetric encryption; an existing table of the same name is replaced.
 }

@@ -2,17 +2,17 @@
 % Please edit documentation in R/dsgvo_suppression.R
 \name{dsgvo_parse_pg_array}
 \alias{dsgvo_parse_pg_array}
-\title{Parst ein PG-Array-Literal ('{a,b}') zu einem Character-Vektor (leere/NA -> character(0))}
+\title{Parse a PostgreSQL array literal such as \verb{\{a,b\}} into a character vector}
 \usage{
 dsgvo_parse_pg_array(s)
 }
 \arguments{
-\item{s}{Ein '{...}'-String ODER bereits ein Vektor.}
+\item{s}{A \code{{...}} string, or already a vector.}
 }
 \value{
-Character-Vektor.
+A character vector.
 }
 \description{
-Parst ein PG-Array-Literal ('{a,b}') zu einem Character-Vektor (leere/NA -> character(0))
+An empty array or \code{NA} gives \code{character(0)}.
 }
 \keyword{internal}
