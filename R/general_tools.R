@@ -58,7 +58,7 @@ generate_password <- function(length = 10) {
 #' @export
 save_downloadable_excel <- function(data, billomat_key, file_name, dashboard_nr_string = "02", shiny_download_files = "../../base-data/shiny_download_files") {
 
- .Deprecated("save_downloadable_excel_2", package = "Billomatics",
+  .Deprecated("save_downloadable_excel_2", package = "Billomatics",
               msg = "save_downloadable_excel() is deprecated. Please use save_downloadable_excel_2() instead.")
   billomatics_require("xlsx", "save_downloadable_excel(); save_downloadable_excel_2() works without it")
 

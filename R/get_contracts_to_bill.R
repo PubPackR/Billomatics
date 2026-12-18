@@ -8,9 +8,9 @@
 #'
 #' @export
 check_contract_starts <- function(df_current_contracts,
-                                   df_reale_starts,
-                                   this_period,
-                                   planned_start = TRUE) {
+                                  df_reale_starts,
+                                  this_period,
+                                  planned_start = TRUE) {
 
   df_current_contracts <- df_current_contracts  %>%
     dplyr::filter(Laufzeit_Start %within% this_period) %>%
@@ -67,8 +67,8 @@ get_confirmations_2_bill <- function(df_reale_starts,
     dplyr::slice_min(Laufzeit_Start, with_ties = FALSE) %>%
     # I only keep contracts that have started after 1.1.2024
     dplyr::filter(Laufzeit_Start >= lubridate::floor_date(lubridate::today(), unit = "years"),
-           # I only keep contracts that have started until the end of this month
-           Laufzeit_Start <= lubridate::ceiling_date(lubridate::today(), unit = "weeks") - lubridate::days(1))
+                  # I only keep contracts that have started until the end of this month
+                  Laufzeit_Start <= lubridate::ceiling_date(lubridate::today(), unit = "weeks") - lubridate::days(1))
 
   # find all split bills
   split_bills <- df_confirmation_number_bill_date %>%
@@ -83,12 +83,12 @@ get_confirmations_2_bill <- function(df_reale_starts,
   if (create_delayed_7_days) {
     df_confirmations <- df_confirmations %>%
       dplyr::filter(date >= today() - days(7),
-             status == "COMPLETED")
+                    status == "COMPLETED")
   } else {
 
     df_confirmations <- df_confirmations %>%
       dplyr::filter(confirmation_number %in% df_reale_starts$confirmation_number,
-             status == "COMPLETED")
+                    status == "COMPLETED")
 
   }
   # find all invoices that are part of a confirmation
@@ -121,14 +121,14 @@ get_confirmations_2_bill <- function(df_reale_starts,
 #'
 #'@export
 get_cpc_document <- function(df_items,
-                          document_type = "confirmation",
-                          field = "description") {
+                             document_type = "confirmation",
+                             field = "description") {
 
   df_items <- df_items %>%
     dplyr::mutate(document_id = get(paste0(document_type, "_id")))
 
   df_items %>%
     dplyr::filter(article_id == "1248678" |
-             stringr::str_detect(get(field), "CPC|Cost per")) %>%
+                    stringr::str_detect(get(field), "CPC|Cost per")) %>%
     dplyr::distinct(document_id, .keep_all = TRUE)
 }

@@ -15,9 +15,9 @@
 #
 
 .msgraph_sp_default_scopes <- c(
-  "https://graph.microsoft.com/Files.ReadWrite.All",
-  "https://graph.microsoft.com/User.Read",
-  "offline_access")
+                                "https://graph.microsoft.com/Files.ReadWrite.All",
+                                "https://graph.microsoft.com/User.Read",
+                                "offline_access")
 
 #' Verschluesselten SharePoint-Token-Store lesen (intern)
 #'
@@ -98,9 +98,9 @@ msgraph_sp_refresh <- function(tenant_id, client_id, client_secret,
     error_code <- if (is.null(parsed$error)) "unbekannt" else parsed$error
     error_desc <- if (is.null(parsed$error_description)) "keine Beschreibung" else parsed$error_description
     stop(sprintf(paste0(
-      "MSGraph-SharePoint-Token-Refresh fehlgeschlagen (HTTP %s): %s\n%s\n",
-      "msgraph_sharepoint_bootstrap() erneut ausfuehren, um ein neues Refresh-Token zu holen."),
-      status, error_code, error_desc), call. = FALSE)
+                        "MSGraph-SharePoint-Token-Refresh fehlgeschlagen (HTTP %s): %s\n%s\n",
+                        "msgraph_sharepoint_bootstrap() erneut ausfuehren, um ein neues Refresh-Token zu holen."),
+    status, error_code, error_desc), call. = FALSE)
   }
   parsed
 }
@@ -143,9 +143,9 @@ msgraph_sp_provider_build <- function(auth, scopes, refresh_buffer_seconds,
     inactive_days <- as.numeric(difftime(now, last, units = "days"))
     if (is.finite(inactive_days) && inactive_days > warn_inactive_days) {
       warning(sprintf(paste0(
-        "MSGraph-SharePoint: letzter erfolgreicher Refresh ist %.0f Tage her ",
-        "(Warnschwelle %s Tage). Refresh-Token verfaellt nach ~90 Tagen Inaktivitaet."),
-        inactive_days, warn_inactive_days), call. = FALSE)
+                             "MSGraph-SharePoint: letzter erfolgreicher Refresh ist %.0f Tage her ",
+                             "(Warnschwelle %s Tage). Refresh-Token verfaellt nach ~90 Tagen Inaktivitaet."),
+      inactive_days, warn_inactive_days), call. = FALSE)
     }
 
     credentials <- msgraph_sp_refresh(auth$tenant_id, auth$client_id,
@@ -232,12 +232,12 @@ msgraph_sharepoint_bootstrap_url <- function(auth,
                                              redirect_uri = "http://localhost:1410/") {
   # ---- start ---- #
   paste0(
-    "https://login.microsoftonline.com/", auth$tenant_id, "/oauth2/v2.0/authorize?",
-    "client_id=", auth$client_id,
-    "&response_type=code&response_mode=query",
-    "&redirect_uri=", utils::URLencode(redirect_uri, reserved = TRUE),
-    "&scope=", utils::URLencode(paste(scopes, collapse = " "), reserved = TRUE),
-    "&prompt=login")
+         "https://login.microsoftonline.com/", auth$tenant_id, "/oauth2/v2.0/authorize?",
+         "client_id=", auth$client_id,
+         "&response_type=code&response_mode=query",
+         "&redirect_uri=", utils::URLencode(redirect_uri, reserved = TRUE),
+         "&scope=", utils::URLencode(paste(scopes, collapse = " "), reserved = TRUE),
+         "&prompt=login")
 }
 
 #' Einmaliger Bootstrap des SharePoint-Token-Stores (auf dem Server ausfuehren)
@@ -261,15 +261,15 @@ msgraph_sharepoint_bootstrap <- function(auth, auth_code,
   code <- msgraph_sp_extract_code(auth_code)
 
   response <- httr::POST(
-    paste0("https://login.microsoftonline.com/", auth$tenant_id, "/oauth2/v2.0/token"),
-    encode = "form", body = list(
-      grant_type    = "authorization_code",
-      client_id     = auth$client_id,
-      client_secret = auth$client_secret,
-      code          = code,
-      redirect_uri  = redirect_uri,
-      scope         = paste(scopes, collapse = " ")
-    ))
+                         paste0("https://login.microsoftonline.com/", auth$tenant_id, "/oauth2/v2.0/token"),
+                         encode = "form", body = list(
+                           grant_type    = "authorization_code",
+                           client_id     = auth$client_id,
+                           client_secret = auth$client_secret,
+                           code          = code,
+                           redirect_uri  = redirect_uri,
+                           scope         = paste(scopes, collapse = " ")
+                         ))
   parsed <- httr::content(response, as = "parsed", type = "application/json")
   if (response$status_code != 200) {
     error_code <- if (is.null(parsed$error)) "unbekannt" else parsed$error
@@ -284,9 +284,9 @@ msgraph_sharepoint_bootstrap <- function(auth, auth_code,
 
   now_utc <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
   msgraph_sp_store_write(auth$store_path, auth$store_key, list(
-    refresh_token = parsed$refresh_token,
-    obtained_at = now_utc, last_refreshed_at = now_utc,
-    tenant_id = auth$tenant_id, client_id = auth$client_id, scopes = scopes))
+                                                               refresh_token = parsed$refresh_token,
+                                                               obtained_at = now_utc, last_refreshed_at = now_utc,
+                                                               tenant_id = auth$tenant_id, client_id = auth$client_id, scopes = scopes))
 
   probe <- httr::GET("https://graph.microsoft.com/v1.0/me",
                      httr::add_headers(Authorization = paste("Bearer", parsed$access_token)))

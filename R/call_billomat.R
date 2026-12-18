@@ -83,24 +83,24 @@ billomat_get_xml <- function(call, wait_seconds = c(5, 30, 120), max_reset_wait 
 
 #' @export
 curl_fetch_header <- function(content = c("articles",
-                                        "clients",
-                                        "offers",
-                                        "invoices",
-                                        "confirmations"),
+                                          "clients",
+                                          "offers",
+                                          "invoices",
+                                          "confirmations"),
                               page = 1,
                               per_page = 1,
                               billomatApiKey = billomatApiKey,
                               billomatID = billomatID) {
   call <- paste0("https://",
-                billomatID, ## this is the url of the site, but it contains all information necessary
-                ".billomat.net/api/",
-                content, # this s what i want
-                "?api_key=", # this is my key
-                billomatApiKey,
-                "&per_page=", # this is my limit per page
-                per_page,
-                "&page=",
-                page) # my page number
+                 billomatID, ## this is the url of the site, but it contains all information necessary
+                 ".billomat.net/api/",
+                 content, # this s what i want
+                 "?api_key=", # this is my key
+                 billomatApiKey,
+                 "&per_page=", # this is my limit per page
+                 per_page,
+                 "&page=",
+                 page) # my page number
   # so for this to work, i have to cycle through all pages, as the number increases
   # i need to stop when reaching the last page -> how do I know how many pages there are?
   # GET with retry: an HTTP error or a body without XML is requested again (billomat_get_xml)
@@ -131,12 +131,12 @@ curl_fetch_header <- function(content = c("articles",
 
 #' @export
 fetch_header_httr2 <- function(content = c("articles",
-                                              "clients",
-                                              "offers",
-                                              "invoices",
-                                              "confirmations"),
-                                    billomatApiKey = billomatApiKey,
-                                    billomatID = billomatID) {
+                                           "clients",
+                                           "offers",
+                                           "invoices",
+                                           "confirmations"),
+                               billomatApiKey = billomatApiKey,
+                               billomatID = billomatID) {
 
   req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) |>
     httr2::req_headers(`X-BillomatApiKey` = billomatApiKey) %>%
@@ -166,24 +166,24 @@ fetch_header_httr2 <- function(content = c("articles",
 
 #' @export
 curl_fetch_billomat <- function(content = c("articles",
-                                          "clients",
-                                          "offers",
-                                          "invoices",
-                                          "confirmations"),
+                                            "clients",
+                                            "offers",
+                                            "invoices",
+                                            "confirmations"),
                                 page = 1,
                                 per_page = per_page,
                                 billomatApiKey = billomatApiKey,
                                 billomatID = billomatID) {
   call <- paste0("https://",
-                billomatID, ## this is the url of the site, but it contains all information necessary
-                ".billomat.net/api/",
-                content, # this s what i want
-                "?api_key=", # this is my key
-                billomatApiKey,
-                "&per_page=", # this is my limit per page
-                per_page,
-                "&page=",
-                page) # my page number
+                 billomatID, ## this is the url of the site, but it contains all information necessary
+                 ".billomat.net/api/",
+                 content, # this s what i want
+                 "?api_key=", # this is my key
+                 billomatApiKey,
+                 "&per_page=", # this is my limit per page
+                 per_page,
+                 "&page=",
+                 page) # my page number
   # so for this to work, i have to cycle through all pages, as the number increases
   # i need to stop when reaching the last page -> how do I know how many pages there are?
   # GET with retry: an HTTP error or a body without XML is requested again (billomat_get_xml)
@@ -247,8 +247,8 @@ retrieveData <- function(content,
 #' @return the call returns a list with all pages and logs whether the expected row count matches the actual count
 #' @export
 retrieveData_withCheck <- function(content, per_page, billomatApiKey = billomatApiKey, billomatID = billomatID, logger = NULL) {
-    page_result1 <-
-      curl_fetch_header(
+  page_result1 <-
+    curl_fetch_header(
       page = 1,
       content = content,
       per_page = per_page,
@@ -268,17 +268,17 @@ retrieveData_withCheck <- function(content, per_page, billomatApiKey = billomatA
                  billomatID = billomatID
                ))
 
-   actual_count <- sum(purrr::map_int(all_pages, ~ xml2::xml_length(.x$body)))
+  actual_count <- sum(purrr::map_int(all_pages, ~ xml2::xml_length(.x$body)))
 
-   if (!is.null(logger)) {
-      if (actual_count == expected_count) {
-        log4r::info(logger, paste0(content, " is complete"))
-      } else {
-        log4r::warn(logger, paste0(content, " data incomplete. Expected: ", expected_count, ", Got: ", actual_count))
-      }
+  if (!is.null(logger)) {
+    if (actual_count == expected_count) {
+      log4r::info(logger, paste0(content, " is complete"))
+    } else {
+      log4r::warn(logger, paste0(content, " data incomplete. Expected: ", expected_count, ", Got: ", actual_count))
     }
+  }
 
-    return(all_pages)
+  return(all_pages)
 }
 
 
@@ -375,16 +375,16 @@ extract_xml <-
 #' @export
 # function to store the data in the DB. Data is encrypted entry wise with symmetric encryption
 retrieve_and_store_db <- function(content,
-                                   billomatApiKey = billomatApiKey,
-                                   billomatID = billomatID,
-                                   billomatDB = billomatDB,
-                                   encryption_key_db = encryption_key_db) {
+                                  billomatApiKey = billomatApiKey,
+                                  billomatID = billomatID,
+                                  billomatDB = billomatDB,
+                                  encryption_key_db = encryption_key_db) {
   # Checked before the API calls, so no data is fetched that cannot be stored.
   billomatics_require("shinymanager", "the encrypted local Billomat database")
   data <- retrieveData(content,
-                      per_page = 250,
-                      billomatApiKey = billomatApiKey,
-                      billomatID = billomatID)
+                       per_page = 250,
+                       billomatApiKey = billomatApiKey,
+                       billomatID = billomatID)
   # now I have the whole result from the get call in one big list of lists
   # i now need to turn this list into a tibble but keep the
   # first I extract the xml body as a list
@@ -392,7 +392,7 @@ retrieve_and_store_db <- function(content,
   data_db$downloaded <- as.character(lubridate::as_datetime((lubridate::now())))
   # create a function to save the respective content
   content <- stringr::str_replace_all(pattern = c("-" = "_",
-                                         "`" = ""), string = content)
+                                                  "`" = ""), string = content)
   # delete the table if it exists
   if (DBI::dbExistsTable(billomatDB, name = content)) {
     DBI::dbRemoveTable(billomatDB, name = content)
@@ -497,8 +497,8 @@ set_status_endpoint <- function(df,
     } else if (status_to_set == "delete") {
       # get the response
       response <- httr::DELETE(url = api_endpoint,
-                            httr::add_headers(header),
-                            httr::accept("application/xml"))
+                               httr::add_headers(header),
+                               httr::accept("application/xml"))
     } else {
       print("unknown status to set.")
     }
@@ -529,52 +529,52 @@ create_contacts_tibble <- function(df_list) {
 
     tibble(
       id = if (!is.null(contact_data[["id"]]) &&
-               length(contact_data[["id"]]) > 0)
+                 length(contact_data[["id"]]) > 0)
         contact_data[["id"]][[1]]
       else
         NA,
       client_id = if (!is.null(contact_data[["client_id"]]) &&
-                      length(contact_data[["client_id"]]) > 0)
+                        length(contact_data[["client_id"]]) > 0)
         contact_data[["client_id"]][[1]]
       else
         NA,
       created = if (!is.null(contact_data[["created"]]) &&
-                    length(contact_data[["created"]]) > 0)
+                      length(contact_data[["created"]]) > 0)
         contact_data[["created"]][[1]]
       else
         NA,
       updated = if (!is.null(contact_data[["updated"]]) &&
-                    length(contact_data[["updated"]]) > 0)
+                      length(contact_data[["updated"]]) > 0)
         contact_data[["updated"]][[1]]
       else
         NA,
       name = if (!is.null(contact_data[["name"]]) &&
-                 length(contact_data[["name"]]) > 0)
+                   length(contact_data[["name"]]) > 0)
         contact_data[["name"]][[1]]
       else
         NA,
       deviating_invoice_recipient = if (!is.null(contact_data[["label"]]) &&
-                                        length(contact_data[["label"]]) > 0)
+                                          length(contact_data[["label"]]) > 0)
         contact_data[["label"]][[1]]
       else
         NA,
       street = if (!is.null(contact_data[["street"]]) &&
-                   length(contact_data[["street"]]) > 0)
+                     length(contact_data[["street"]]) > 0)
         contact_data[["street"]][[1]]
       else
         NA,
       city = if (!is.null(contact_data[["city"]]) &&
-                 length(contact_data[["city"]]) > 0)
+                   length(contact_data[["city"]]) > 0)
         contact_data[["city"]][[1]]
       else
         NA,
       zip = if (!is.null(contact_data[["zip"]]) &&
-                length(contact_data[["zip"]]) > 0)
+                  length(contact_data[["zip"]]) > 0)
         contact_data[["zip"]][[1]]
       else
         NA,
       country_code = if (!is.null(contact_data[["country_code"]]) &&
-                         length(contact_data[["country_code"]]) > 0)
+                           length(contact_data[["country_code"]]) > 0)
         contact_data[["country_code"]][[1]]
       else
         NA
@@ -599,7 +599,7 @@ convert_list_to_tibble <- function(df_list) {
     extracted_data <- purrr::map(field_names, function(field) {
       # If field exists and has a value, return it; otherwise return NA
       if (!is.null(one_list_entry[[field]]) &&
-          length(one_list_entry[[field]]) > 0) {
+            length(one_list_entry[[field]]) > 0) {
         return(one_list_entry[[field]][[1]])
       } else {
         return(NA)
@@ -777,10 +777,10 @@ create_entries_for_all_pages <- function(data) {
 #' @param billomatID please provide your billomat ID here
 #' @export
 get_all_client_properties <- function(content = "`client-property-values`",
-                                     billomatApiKey = billomatApiKey,
-                                     billomatID = billomatID,
-                                     billomatDB = billomatDB,
-                                     encryption_key_db = encryption_db) {
+                                      billomatApiKey = billomatApiKey,
+                                      billomatID = billomatID,
+                                      billomatDB = billomatDB,
+                                      encryption_key_db = encryption_db) {
   # Checked before the API calls and before the table is dropped.
   billomatics_require("shinymanager", "the encrypted local Billomat database")
 
@@ -896,9 +896,9 @@ post_resource <- function(billomat_id, billomat_api_key, resource, ...) {
 
   # make the POST call
   response <- POST(url = api_endpoint,
-                   add_headers(header),
-                   body = toJSON(body_values),
-                   accept("application/json")
+    add_headers(header),
+    body = toJSON(body_values),
+    accept("application/json")
   )
 
   # print the status code of the request
@@ -939,9 +939,9 @@ put_resource_values <- function(billomat_id, billomat_api_key, resource, entity_
 
   # make the PUT call
   response <- PUT(url = api_endpoint,
-                  add_headers(header),
-                  body = toJSON(body_values),
-                  accept("application/json")
+    add_headers(header),
+    body = toJSON(body_values),
+    accept("application/json")
   )
 
   content <- content(response)
@@ -991,9 +991,9 @@ post_comment <- function(billomat_id, billomat_api_key, comment, resource, entit
 
   # send the POST request
   response <- POST(url = api_endpoint,
-                   add_headers(header),
-                   body = toJSON(comment_data),
-                   accept("application/json")
+    add_headers(header),
+    body = toJSON(comment_data),
+    accept("application/json")
   )
 
   content <- content(response, "parsed")
@@ -1215,8 +1215,8 @@ post_single_invoice_item <- function(df_items,
 #'
 #' @export
 post_all_invoice_items <- function(df_items,
-                                   billomatApiKey,
-                                   billomatID
+  billomatApiKey,
+  billomatID
 ) {
   df_items <- df_items %>%
     tidyr::drop_na(invoice_id)
@@ -1283,9 +1283,9 @@ post_complete_invoices <- function(billomatID,
       description = description,
       unit_price = as.numeric(total_net_unreduced) / as.numeric(quantity),
       reduction = paste0(
-        round(
-          (as.numeric(total_net_unreduced) - as.numeric(total_net)) /
-            as.numeric(total_net_unreduced) * 100, 2), "%"),
+                         round(
+                               (as.numeric(total_net_unreduced) - as.numeric(total_net)) /
+                                 as.numeric(total_net_unreduced) * 100, 2), "%"),
       reduction = replace_na(reduction, "0%")
     )
 

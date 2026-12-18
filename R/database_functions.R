@@ -216,7 +216,7 @@ postgres_upsert_data <- function(con, schema, table, data,
       stop(
         "Fehler beim Upsert: Für die angegebenen 'match_cols' existiert kein UNIQUE- oder PRIMARY KEY-Constraint.\n",
         glue::glue("  CREATE UNIQUE INDEX ON {schema}.{table}({paste(match_cols, collapse = ', ')});\n")
-        )
+      )
     } else {
       stop("Fehler beim Upsert: ", e$message)
     }

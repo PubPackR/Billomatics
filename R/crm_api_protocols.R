@@ -108,7 +108,7 @@ get_central_station_protocols <- function(api_key, filter_by = FALSE, filter_vec
     }
   }
 
- return(protocols)
+  return(protocols)
 }
 
 #' get_central_station_attachments

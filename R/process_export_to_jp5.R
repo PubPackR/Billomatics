@@ -16,7 +16,7 @@ aggregate_export_jp5 <- function(tmp_folder = "../../base-data/PMI/export/tmp/",
   files <- list.files(tmp_folder, full.names = TRUE) %>%
     file.info() %>%
     dplyr::mutate(name = rownames(.),
-           filename = stringr::str_extract_all(name, "(?<=/tmp/).*(?=_2)")) %>%
+                  filename = stringr::str_extract_all(name, "(?<=/tmp/).*(?=_2)")) %>%
     dplyr::distinct(filename, .keep_all = TRUE)
 
   # I want to get all unique names and then get the start
@@ -32,8 +32,8 @@ aggregate_export_jp5 <- function(tmp_folder = "../../base-data/PMI/export/tmp/",
                     dplyr::across(dplyr::contains("Vertrag"), as.character),
                     dplyr::across(everything(), as.character),
 
-             Referenz = as.character(Referenz),
-             Belegnummer_documentno = as.character(Belegnummer_documentno))
+                    Referenz = as.character(Referenz),
+                    Belegnummer_documentno = as.character(Belegnummer_documentno))
   }
 
   if (nrow(files > 0)) {

@@ -131,27 +131,27 @@ create_header_billing_info_text <- function(df_positions,
       )
     ))
 
-    fields_with_billing_information <-
-      fields_with_billing_information %>%
-      group_by(document_id) %>%
-      arrange(-desc(key)) %>%
-      mutate(
-        field_content = paste0(key, ":", value),
-        field_content = str_trunc(field_content, 49, "right", ellipsis = "."),
-        field_length = nchar(field_content),
-        field_name = paste0(
-          "Kopftext_",
-          row_number() + 4,
-          "_50__header_text_",
-          row_number() + 4
-        )
-      ) %>%
-      pivot_wider(id_cols = "document_id",
-                  names_from = field_name,
-                  values_from = field_content)
+  fields_with_billing_information <-
+    fields_with_billing_information %>%
+    group_by(document_id) %>%
+    arrange(-desc(key)) %>%
+    mutate(
+      field_content = paste0(key, ":", value),
+      field_content = str_trunc(field_content, 49, "right", ellipsis = "."),
+      field_length = nchar(field_content),
+      field_name = paste0(
+        "Kopftext_",
+        row_number() + 4,
+        "_50__header_text_",
+        row_number() + 4
+      )
+    ) %>%
+    pivot_wider(id_cols = "document_id",
+                names_from = field_name,
+                values_from = field_content)
 
 
-    df_positions %>%
-      left_join(fields_with_billing_information,
-                by = c("document_id"))
+  df_positions %>%
+    left_join(fields_with_billing_information,
+              by = c("document_id"))
 }

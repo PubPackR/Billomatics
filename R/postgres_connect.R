@@ -196,8 +196,8 @@ postgres_connect <- function(postgres_keys = NULL,
 
       if (nrow(saved_views) > 0 && verbose) {
         message(sprintf("💾 %d View(s) gesichert: %s",
-          nrow(saved_views),
-          paste0(saved_views$schemaname, ".", saved_views$viewname, collapse = ", ")))
+                        nrow(saved_views),
+                        paste0(saved_views$schemaname, ".", saved_views$viewname, collapse = ", ")))
       }
 
       for (table_name in tables_to_pull) {
@@ -264,7 +264,7 @@ postgres_connect <- function(postgres_keys = NULL,
         for (i in remaining) {
           if (i %in% failed) {
             message(sprintf("⚠ View %s.%s konnte nicht wiederhergestellt werden",
-              saved_views$schemaname[i], saved_views$viewname[i]))
+                            saved_views$schemaname[i], saved_views$viewname[i]))
           }
         }
       }
@@ -729,7 +729,7 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     # (z.B. führende Nullen bei Tel-Nummern würden sonst verloren gehen)
     chunk_df <- tryCatch({
       raw_df <- utils::read.csv(text = data_part, stringsAsFactors = FALSE, header = TRUE,
-                     na.strings = c("\\N"), colClasses = "character")
+                                na.strings = c("\\N"), colClasses = "character")
 
       # WICHTIG: read.csv konvertiert \N in character-Spalten zu "" statt NA
       # Wir müssen leere Strings nachträglich zu NA konvertieren (aber nur für \N, nicht für echte "")
@@ -834,9 +834,9 @@ postgres_restart_identities <- function(con) {
     if (is.na(max_id)) max_id <- 0
 
     alter_qry <- sprintf("ALTER TABLE %s.%s ALTER COLUMN id RESTART WITH %s",
-                        DBI::dbQuoteIdentifier(con, schema),
-                        DBI::dbQuoteIdentifier(con, table),
-                        as.character(max_id + 1))
+                         DBI::dbQuoteIdentifier(con, schema),
+                         DBI::dbQuoteIdentifier(con, table),
+                         as.character(max_id + 1))
 
     DBI::dbExecute(con, alter_qry)
     #message(sprintf("Identity 'id' in %s.%s auf %s gesetzt", schema, table, as.character(max_id + 1)))
@@ -856,10 +856,10 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
 
   # Beispiel: identity_columns ist ein data.frame mit Spalten, die Identity bekommen sollen
   if (!is.null(meta$identity_keys) && nrow(meta$identity_keys) > 0) {
-      col <- meta$identity_keys[1, ]
-      col_name <- col$column_name
+    col <- meta$identity_keys[1, ]
+    col_name <- col$column_name
   } else {
-      col_name <- NULL
+    col_name <- NULL
   }
 
   sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0, ], schema = schema, table_name = table_name, id_col = col_name, generated_cols = meta$generated_columns, data_types = meta$data_types)
@@ -878,7 +878,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
   # Hinweis: Der Fall "Identity-PK + zusaetzliche natuerliche PK-Spalten" (zusammengesetzter
   # PK inkl. Identity) wird bewusst nicht behandelt und kommt im Schema-Standard nicht vor.
   if (is.null(col_name) &&
-      !is.null(meta$primary_keys) && nrow(meta$primary_keys) > 0) {
+        !is.null(meta$primary_keys) && nrow(meta$primary_keys) > 0) {
 
     # PK-Spaltennamen (ggf. mehrspaltig) in Metadaten-Reihenfolge, korrekt zitiert
     pk_cols <- DBI::SQL(paste(
@@ -937,19 +937,19 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     }
   }
 
-# FOREIGN KEYS
-if (!is.null(meta$foreign_keys) && nrow(meta$foreign_keys) > 0) {
-  for (i in seq_len(nrow(meta$foreign_keys))) {
-    fk <- meta$foreign_keys[i, ]
-    ref_table <- fk$referenced_table
-    ref_schema <- fk$referenced_schema
-    constraint_name <- glue::glue("fk_{table_name}_{fk$constraint_column}")
+  # FOREIGN KEYS
+  if (!is.null(meta$foreign_keys) && nrow(meta$foreign_keys) > 0) {
+    for (i in seq_len(nrow(meta$foreign_keys))) {
+      fk <- meta$foreign_keys[i, ]
+      ref_table <- fk$referenced_table
+      ref_schema <- fk$referenced_schema
+      constraint_name <- glue::glue("fk_{table_name}_{fk$constraint_column}")
 
-    # Nur anwenden, wenn die referenzierte Tabelle in diesem Run bereits geladen wurde
-    # (veraltete lokale Tabellen können FK-Violations verursachen)
-    if (paste0(ref_schema, ".", ref_table) %in% available_tables) {
-      # Prüfe, ob Constraint bereits existiert
-      constraint_exists_query <- glue::glue("
+      # Nur anwenden, wenn die referenzierte Tabelle in diesem Run bereits geladen wurde
+      # (veraltete lokale Tabellen können FK-Violations verursachen)
+      if (paste0(ref_schema, ".", ref_table) %in% available_tables) {
+        # Prüfe, ob Constraint bereits existiert
+        constraint_exists_query <- glue::glue("
         SELECT 1 FROM information_schema.table_constraints
         WHERE constraint_schema = '{schema}'
           AND table_name = '{table_name}'
@@ -957,13 +957,13 @@ if (!is.null(meta$foreign_keys) && nrow(meta$foreign_keys) > 0) {
           AND constraint_type = 'FOREIGN KEY';
       ")
 
-      exists <- tryCatch({
-        DBI::dbGetQuery(con, constraint_exists_query)
-      }, error = function(e) NULL)
+        exists <- tryCatch({
+          DBI::dbGetQuery(con, constraint_exists_query)
+        }, error = function(e) NULL)
 
-      if (is.null(exists) || nrow(exists) == 0) {
-        # Constraint anlegen
-        query <- glue::glue("
+        if (is.null(exists) || nrow(exists) == 0) {
+          # Constraint anlegen
+          query <- glue::glue("
           ALTER TABLE {DBI::dbQuoteIdentifier(con, schema)}.{DBI::dbQuoteIdentifier(con, table_name)}
             ADD CONSTRAINT {DBI::dbQuoteIdentifier(con, constraint_name)}
             FOREIGN KEY ({DBI::dbQuoteIdentifier(con, fk$constraint_column)})
@@ -972,28 +972,28 @@ if (!is.null(meta$foreign_keys) && nrow(meta$foreign_keys) > 0) {
             {if (fk$delete_rule != 'NO ACTION') glue::glue('ON DELETE {fk$delete_rule}') else ''};
         ")
 
-        tryCatch({
-          DBI::dbExecute(con, query)
+          tryCatch({
+            DBI::dbExecute(con, query)
+            if (verbose) {
+              message(glue::glue("✔ FOREIGN KEY added: {table_name} → {ref_table}"))
+            }
+          }, error = function(e) {
+            if (verbose) {
+              message(glue::glue("✖ Failed to add FK {constraint_name}: {e$message}"))
+            }
+          })
+        } else {
           if (verbose) {
-            message(glue::glue("✔ FOREIGN KEY added: {table_name} → {ref_table}"))
+            message(glue::glue("⚠ Constraint {constraint_name} already exists, skipping."))
           }
-        }, error = function(e) {
-          if (verbose) {
-            message(glue::glue("✖ Failed to add FK {constraint_name}: {e$message}"))
-          }
-        })
+        }
       } else {
         if (verbose) {
-          message(glue::glue("⚠ Constraint {constraint_name} already exists, skipping."))
+          message(glue::glue("⚠ Foreign key skipped: {table_name} → {ref_table}. Load {ref_table} before {table_name}."))
         }
-      }
-    } else {
-      if (verbose) {
-        message(glue::glue("⚠ Foreign key skipped: {table_name} → {ref_table}. Load {ref_table} before {table_name}."))
       }
     }
   }
-}
 
 
   # NOT NULL
@@ -1071,27 +1071,27 @@ if (!is.null(meta$foreign_keys) && nrow(meta$foreign_keys) > 0) {
         })
 
       }
-        # Spalten- und Tabellennamen quoten
-        col_quoted <- DBI::dbQuoteIdentifier(con, col)
+      # Spalten- und Tabellennamen quoten
+      col_quoted <- DBI::dbQuoteIdentifier(con, col)
 
-        # Remove type casts (e.g., ::timestamp, ::regclass) from default values
-        # This regex removes everything from :: to the end of the word
-        default <- gsub("::[a-zA-Z_ ]+", "", default)
+      # Remove type casts (e.g., ::timestamp, ::regclass) from default values
+      # This regex removes everything from :: to the end of the word
+      default <- gsub("::[a-zA-Z_ ]+", "", default)
 
-        # Default-Wert roh in SQL einfügen (kein quoting!)
-        # Use DBI::SQL() to prevent glue_sql from escaping the default value
-        default_sql <- DBI::SQL(default)
-        query <- glue::glue_sql(
-          "ALTER TABLE {schema_quoted}.{table_name_quoted} ALTER COLUMN {col_quoted} SET DEFAULT {default_sql}",
-          .con = con
-        )
+      # Default-Wert roh in SQL einfügen (kein quoting!)
+      # Use DBI::SQL() to prevent glue_sql from escaping the default value
+      default_sql <- DBI::SQL(default)
+      query <- glue::glue_sql(
+        "ALTER TABLE {schema_quoted}.{table_name_quoted} ALTER COLUMN {col_quoted} SET DEFAULT {default_sql}",
+        .con = con
+      )
 
-        tryCatch({
-          DBI::dbExecute(con, query)
-        }, error = function(e) {
-          # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
-          cat(sprintf("Fehler beim Erstellen eines DEFAULT Values für Spalte '%s': %s\n", col, e$message))
-        })
+      tryCatch({
+        DBI::dbExecute(con, query)
+      }, error = function(e) {
+        # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
+        cat(sprintf("Fehler beim Erstellen eines DEFAULT Values für Spalte '%s': %s\n", col, e$message))
+      })
     }
   }
 
@@ -1257,10 +1257,10 @@ if (!is.null(meta$foreign_keys) && nrow(meta$foreign_keys) > 0) {
       # Setze die Identity-Sequenz auf MAX(id) + 1
       tryCatch({
         alter_qry <- sprintf("ALTER TABLE %s.%s ALTER COLUMN %s RESTART WITH %s",
-                            DBI::dbQuoteIdentifier(con, schema),
-                            DBI::dbQuoteIdentifier(con, table_name),
-                            DBI::dbQuoteIdentifier(con, col_name),
-                            as.character(max_id + 1))
+                             DBI::dbQuoteIdentifier(con, schema),
+                             DBI::dbQuoteIdentifier(con, table_name),
+                             DBI::dbQuoteIdentifier(con, col_name),
+                             as.character(max_id + 1))
         DBI::dbExecute(con, alter_qry)
         if (verbose) {
           message(sprintf("  🔢 Identity-Sequenz auf %s gesetzt (höchste ID + 1)", max_id + 1))
@@ -1987,7 +1987,7 @@ apply_column_types <- function(df, type_info) {
         "double precision" = as.numeric(raw_values),
         "float8" = as.numeric(raw_values),
         "bool" = ifelse(raw_values %in% c("t", "f", "true", "false", "TRUE", "FALSE"),
-                           tolower(raw_values) %in% c("t", "true"), NA),
+                        tolower(raw_values) %in% c("t", "true"), NA),
         "boolean" = ifelse(raw_values %in% c("t", "f", "true", "false", "TRUE", "FALSE"),
                            tolower(raw_values) %in% c("t", "true"), NA),
         "timestamp" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
@@ -2053,8 +2053,8 @@ apply_column_types <- function(df, type_info) {
 #'
 #' @keywords internal
 postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
-                                       ssh_session = NULL,
-                                       verbose = FALSE) {
+                                        ssh_session = NULL,
+                                        verbose = FALSE) {
 
   # Bei update_local_tables = FALSE: Nur fehlende Tabellen laden
   if (!update_local_tables) {
@@ -2148,13 +2148,13 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
 #'
 #' @keywords internal
 postgres_connect_intern_function <- function(local_host = "localhost",
-                             local_port = 5432,
-                             local_user = "postgres",
-                             local_dbname = "studyflix_local",
-                             postgres_keys = NULL,
-                             local_pw = NULL,
-                             ssl_cert_path = "../../metabase-data/postgres/eu-central-1-bundle.pem",
-                             force_interactive = NULL) {
+                                             local_port = 5432,
+                                             local_user = "postgres",
+                                             local_dbname = "studyflix_local",
+                                             postgres_keys = NULL,
+                                             local_pw = NULL,
+                                             ssl_cert_path = "../../metabase-data/postgres/eu-central-1-bundle.pem",
+                                             force_interactive = NULL) {
 
   # Determine if we're in interactive mode
   is_interactive <- if (!is.null(force_interactive)) {

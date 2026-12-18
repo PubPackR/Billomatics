@@ -32,7 +32,7 @@ get_central_station_companies <- function(api_key, company_id = NULL, positions 
     c(`content-type` = "application/json",
       `X-apikey` = api_key,
       Accept = "*/*"
-  )
+    )
 
   # if company_id is provided, load single company
   if (!is.null(company_id)) {

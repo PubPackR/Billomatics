@@ -150,7 +150,7 @@ add_crm_custom_fields <- function(headers, df) {
 
     #generate body string with person_id and pool_name
     body_string <- paste0(
-        '{
+      '{
           "custom_field": {
               "attachable_type": "', df$attachable_type_string[a], '",
               "attachable_id": ', df$attachable_id[a], ',
@@ -159,7 +159,7 @@ add_crm_custom_fields <- function(headers, df) {
               "api_input": true
             }
           }'
-        )
+    )
 
     # execute post request with predefined header and body
     response <- crm_POST(
@@ -296,13 +296,13 @@ update_crm_custom_fields <- function(headers, df) {
 
     # Generate body string for update
     body_string <- paste0(
-        '{
+      '{
           "custom_field": {
               "custom_fields_type_id": ', df$field_name[u], ',
               "name": "', df$value[u], '"
             }
           }'
-        )
+    )
 
     # Execute PUT request with predefined header and body
     response <- crm_PUT(

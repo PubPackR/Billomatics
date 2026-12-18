@@ -194,7 +194,7 @@ get_tables_billomat <-
            encryption_key_db = encryption_key_db) {
     billomatics_require("shinymanager", "the encrypted local Billomat database")
     # here I read the whole table with db_name from the billomat db
-   shinymanager::read_db_decrypt(billomatDB, db_table_name, encryption_key_db)
+    shinymanager::read_db_decrypt(billomatDB, db_table_name, encryption_key_db)
   }
 
 #' get_db_2_wide_df
@@ -209,10 +209,10 @@ get_tables_billomat <-
 
 #' @export
 get_db_2_wide_df <- function(db_table_name,
-                              billomatDB = billomatDB,
-                              export_csv = FALSE,
-                              encryption_key_db = encryption_key_db,
-                              path_for_export = getwd()) {
+                             billomatDB = billomatDB,
+                             export_csv = FALSE,
+                             encryption_key_db = encryption_key_db,
+                             path_for_export = getwd()) {
   ## paste the db name and the keyword columns in order to select the correct dictionary for the Key selection
   column_names <- paste0(db_table_name, "_columns")
 
@@ -232,7 +232,7 @@ get_db_2_wide_df <- function(db_table_name,
   # here I save the resulting df as csv
   if (export_csv) {
     readr::write_csv2(df,
-                      paste0(path_for_export, "/export/", db_table_name, ".csv"),
+      paste0(path_for_export, "/export/", db_table_name, ".csv"),
     )
   }
   return(df)
@@ -371,7 +371,7 @@ match_invoices_confirmations <- function(invoices_df,
 
   confirmations_df %>%
     dplyr::left_join(invoice_confirmation_df, by = c("id" = "confirmation_id"),
-              suffix = c("", "_invoice")) %>%
+                     suffix = c("", "_invoice")) %>%
     dplyr::rename(id_confirmation = id) %>%
     dplyr::select(id_confirmation, id_invoice, confirmation_number) %>%
     tidyr::drop_na(id_invoice)

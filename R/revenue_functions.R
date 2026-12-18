@@ -163,7 +163,7 @@ revenue_month <-
         Auftragseingang = lubridate::floor_date(Auftragsdatum, unit = "month")
       ) %>%
       dplyr::summarise(current_revenue_sum = sum(revenue),
-                        .groups = "drop")
+                       .groups = "drop")
 
     ## calculate revenue streams
     recurring_revenue <- current_revenue %>%
@@ -259,8 +259,8 @@ yearly_nrr_for_month <-
     ## with agentur ################################
     df <- df %>%
       dplyr::ungroup() %>%
-        # removing company types
-        dplyr::mutate(Kunde = compress_column(Kunde))
+      # removing company types
+      dplyr::mutate(Kunde = compress_column(Kunde))
     ### get all the orders in the previous period
     df_past <- df %>%
       dplyr::filter(time_period %in% previous_period,
@@ -561,11 +561,11 @@ compute_yearly_nrr_month <-
       # here I remove part of the sample in order get some
       df <- df %>%
         dplyr::mutate(
-        time_period = lubridate::year(Month),
-        month_in_period =  lubridate::month(Month),
-        revenue = MonthlyRevenue,
-        Kunde = toupper(Kunde)
-      )
+          time_period = lubridate::year(Month),
+          month_in_period =  lubridate::month(Month),
+          revenue = MonthlyRevenue,
+          Kunde = toupper(Kunde)
+        )
 
       all_customers <- df %>%
         tidyr::drop_na(revenue) %>%
@@ -581,11 +581,11 @@ compute_yearly_nrr_month <-
     } else {
       df <- df %>%
         dplyr::mutate(
-        time_period = lubridate::year(Month),
-        month_in_period = lubridate::month(Month),
-        revenue = MonthlyRevenue,
-        Kunde = toupper(Kunde)
-      )
+          time_period = lubridate::year(Month),
+          month_in_period = lubridate::month(Month),
+          revenue = MonthlyRevenue,
+          Kunde = toupper(Kunde)
+        )
     }
 
     years_of_interest <- sort(unique(df$time_period))

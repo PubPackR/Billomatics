@@ -128,7 +128,7 @@ add_crm_tag <- function(headers, df) {
 
     #generate body string with person_id and pool_name
     body_string <- paste0(
-        '{
+      '{
           "tag": {
             "attachable_id": ', df$attachable_id[p], ',
             "attachable_type": "', df$attachable_type[p], '",
@@ -136,7 +136,7 @@ add_crm_tag <- function(headers, df) {
             "api_input": true
             }
           }'
-        )
+    )
 
     # execute post request with predefined header and body
     response <- crm_POST(

@@ -57,9 +57,9 @@ extract_offers_and_abs_from_crm <- function(attachments) {
 #' @export
 matching_table_AB_AN <- function(confirmations_billomat, offers_billomat) {
   confirmations_billomat <- confirmations_billomat %>%
-      select(confirmation_number, offer_id) %>%
-      na.omit() %>%
-      distinct()
+    select(confirmation_number, offer_id) %>%
+    na.omit() %>%
+    distinct()
 
   match_ab_an_numbers <- offers_billomat %>%
     select(id, offer_number) %>%

@@ -84,14 +84,14 @@ metabase_request <- function(method, path, api_key, base_url,
     stop("Metabase-API-Pfad fehlt oder ist leer.", call. = FALSE)
   }
   if (is.null(timeout_s) || length(timeout_s) == 0 || anyNA(timeout_s) ||
-      !is.numeric(timeout_s) || timeout_s[1] <= 0) {
+        !is.numeric(timeout_s) || timeout_s[1] <= 0) {
     stop("Metabase-Timeout (timeout_s) muss eine positive Zahl sein.", call. = FALSE)
   }
   # Checked here, because curl would only say "Couldn't connect" for a missing
   # socket and fail the TLS handshake for https through a plain-HTTP socket.
   if (!is.null(unix_socket_path)) {
     if (!is.character(unix_socket_path) || length(unix_socket_path) != 1 ||
-        is.na(unix_socket_path) || !nzchar(unix_socket_path)) {
+          is.na(unix_socket_path) || !nzchar(unix_socket_path)) {
       stop("Metabase-API: unix_socket_path must be one non-empty path. In a job ",
            "container it comes from METABASE_SOCKET, which run-image sets only ",
            "with --metabase.", call. = FALSE)
