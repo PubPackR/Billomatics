@@ -9,10 +9,10 @@
 # tests/test_sanity_check_integration.R writes to the production database and
 # creates an Asana task. It is in .Rbuildignore, so R CMD check never runs it.
 #
-# error-on "error": a failing test or an R CMD check ERROR fails the run.
-# WARNINGs and NOTEs are reported but do not fail it yet. On 01.12.2026 the run
-# on Ubuntu reported 7 WARNINGs and 1 NOTE. Tightening this belongs to the
-# code-standards work (spec docs/specs/2026-12-01-pipeline-reliability.md, W5).
+# error-on "warning": a failing test, an R CMD check ERROR or a WARNING fails
+# the run. NOTEs are reported but do not fail it: the run on Ubuntu still
+# reports 2 (tidyverse in Imports is never imported; global variables and
+# partial argument matches in the code).
 #
 # No --as-cran: Billomatics is not a CRAN package. The flag adds the CRAN
 # incoming check, which is about a submission to CRAN.
@@ -70,7 +70,7 @@ jobs:
       - uses: r-lib/actions/check-r-package@v2
         with:
           args: 'c("--no-manual")'
-          error-on: '"error"'
+          error-on: '"warning"'
           upload-snapshots: true
 
   lint:
