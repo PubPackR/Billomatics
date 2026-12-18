@@ -7,7 +7,9 @@
 split_contract_into_days_per_month(date_start, date_end)
 }
 \arguments{
-\item{start_date}{the ending date has to be in the format mm-dd-yyyy}
+\item{date_start}{the starting date has to be in the format mm-dd-yyyy}
+
+\item{date_end}{the ending date has to be in the format mm-dd-yyyy}
 }
 \value{
 a tibble

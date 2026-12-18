@@ -16,7 +16,7 @@
 #'        If `FALSE` (default), only missing local tables will be downloaded.
 #' @param ssh_key_path Path to the SSH key used to access the production database.
 #' @param ssl_cert_path Path to the SSL certificate file for the database connection.
-#' @param local_dbname, local_host, local_port, local_user, local_pw Parameters for configuring the local database
+#' @param local_dbname,local_host,local_port,local_user,local_pw Parameters for configuring the local database
 #'   connection.
 #' @param local_password_is_product Logical. No longer used: since 0.0.0.9179 the table sync needs no decrypt
 #'        key. Kept so existing calls keep working.

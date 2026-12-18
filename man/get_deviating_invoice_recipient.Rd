@@ -9,8 +9,6 @@ get_deviating_invoice_recipient(Information_bill_df)
 }
 \arguments{
 \item{Information_bill_df}{The dataframe containing the information about billing details from comments and document}
-
-\item{df_positions}{The dataframe with all the positions}
 }
 \value{
 The function returns a df with all deviating Debitors and their document id

@@ -10,6 +10,8 @@ delete_asana_tag(tag_id, asana_key, request_func = DELETE)
 \item{tag_id}{Tag id to delete}
 
 \item{asana_key}{Asana key (bearer) for the asana board}
+
+\item{request_func}{The function that sends the request. Default is \code{httr::DELETE}.}
 }
 \value{
 Logical. TRUE on success, FALSE on failure

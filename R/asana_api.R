@@ -255,6 +255,7 @@ get_asana_project_sections <- function(project_id, api_token, logger = NULL) {
 #' Gets all tasks templates of a project
 #'
 #' @param project_id The GID of the project
+#' @param asana_token The Asana token (bearer)
 #' @param logger The logger object
 #' @return task templates of the project
 #' @export
@@ -782,6 +783,7 @@ rename_asana_tag <- function(tag_id, new_name, asana_token, logger) {
 #'
 #' @param tag_id Tag id to delete
 #' @param asana_key Asana key (bearer) for the asana board
+#' @param request_func The function that sends the request. Default is `httr::DELETE`.
 #' @return Logical. TRUE on success, FALSE on failure
 #' @export
 delete_asana_tag <- function(tag_id, asana_key, request_func = DELETE) {

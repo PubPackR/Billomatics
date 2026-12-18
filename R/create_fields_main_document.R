@@ -2,7 +2,6 @@
 
 #' get_alternative_debitor
 #' This function takes the billing information provided and extracts the Debitor or deviating recipient
-#' @param df_positions The dataframe with all the positions
 #' @param Information_bill_df The dataframe containing the information about billing details from comments and document
 #' @return The function returns a df with all Debitors and their document id
 #' @export
@@ -25,7 +24,6 @@ get_alternative_debitor <- function(Information_bill_df) {
 
 #' get_deviating_invoice_recipient
 #' This function takes the billing information provided and extracts the Debitor or deviating recipient
-#' @param df_positions The dataframe with all the positions
 #' @param Information_bill_df The dataframe containing the information about billing details from comments and document
 #' @return The function returns a df with all deviating Debitors and their document id
 #' @export

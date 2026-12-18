@@ -12,7 +12,7 @@ aggregate_export_jp5(
 \arguments{
 \item{tmp_folder}{the location where the temporary files are stored}
 
-\item{export_folder}{the location where the final combined file is stored}
+\item{output_folder}{the location where the final combined file is stored}
 }
 \value{
 this fcuntion returns nothing, but has side effects.

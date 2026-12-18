@@ -14,6 +14,8 @@ save_shiny_data(
 \item{object}{The R object to be saved}
 
 \item{file}{The file path relative to path_to_shiny_files/name_of_the_app}
+
+\item{path_to_shiny_files}{The folder that holds a folder per app. Default is "../../base-data/shiny_files".}
 }
 \value{
 NULL invisibly

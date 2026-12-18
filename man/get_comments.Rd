@@ -15,6 +15,10 @@ get_comments(
 \item{ids}{a vector of ids numbers}
 
 \item{endpoint}{is the name of the endpoint}
+
+\item{billomatApiKey}{please provide your billomat Api key here}
+
+\item{billomatID}{please provide your billomat ID here}
 }
 \description{
 this function pulls all the comments for a list of given ids and endpoint

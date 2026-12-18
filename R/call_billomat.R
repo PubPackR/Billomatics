@@ -78,7 +78,7 @@ billomat_get_xml <- function(call, wait_seconds = c(5, 30, 120), max_reset_wait 
 #'
 #' @param content the name of the tables you are interested in, this is one string
 #' @param page which page to get
-#' @param page how many entries per page to get
+#' @param per_page how many entries per page to get
 #' @param billomatApiKey please provide your billomat Api key here
 #' @param billomatID please provide your billomat ID here
 #' @return the call returns a list with the header information
@@ -125,8 +125,6 @@ curl_fetch_header <- function(content = c("articles",
 #' this function carries out the call to get the header
 #'
 #' @param content the name of the tables you are interested in, this is one string
-#' @param page which page to get
-#' @param page how many entries per page to get
 #' @param billomatApiKey please provide your billomat Api key here
 #' @param billomatID please provide your billomat ID here
 #' @return the call returns a list with the header information
@@ -161,7 +159,7 @@ fetch_header_httr2 <- function(content = c("articles",
 #' this function carries out the call to get the header
 #' @param content the name of the tables you are interested in, this is one string
 #' @param page which page to get
-#' @param page how many entries per page to get
+#' @param per_page how many entries per page to get
 #' @param billomatApiKey please provide your billomat Api key here
 #' @param billomatID please provide your billomat ID here
 #' @return the call returns a list with the header information
@@ -370,13 +368,16 @@ extract_xml <-
 
   }
 
-#' extract_xml
-#' this function extracts a all entries from an xml
-#' @param data the name of the entry in an xml you are interested in
-#' @param list_num the index ot the list which contains the data
-#' @return the call returns a dataframe which contains the id of the entry and all information in one long df
+#' retrieve_and_store_db
+#'
+#' this function pulls a table from the Billomat API and stores it in the local Billomat db. The data is encrypted
+#' entry wise with symmetric encryption; an existing table of the same name is replaced.
+#' @param content the name of the table you are interested in, this is one string
+#' @param billomatApiKey please provide your billomat Api key here
+#' @param billomatID please provide your billomat ID here
+#' @param billomatDB the connection to the local billomat db
+#' @param encryption_key_db the key the entries are encrypted with
 #' @export
-# function to store the data in the DB. Data is encrypted entry wise with symmetric encryption
 retrieve_and_store_db <- function(content,
                                   billomatApiKey = billomatApiKey,
                                   billomatID = billomatID,
@@ -409,6 +410,10 @@ retrieve_and_store_db <- function(content,
 #' download_all_tables
 #' this function download pulls the selected tables from the Billomat API
 #' @param content the name of the entry in an xml you are interested in
+#' @param billomatApiKey please provide your billomat Api key here
+#' @param billomatID please provide your billomat ID here
+#' @param billomatDB the local billomat db
+#' @param encryption_key_db the key the entries are encrypted with
 #' @return the call returns a dataframe which contains the id of the entry and all information in one long df
 #' @export
 download_all_tables <- function(content,
@@ -452,9 +457,12 @@ download_all_tables <- function(content,
 #' completed
 #' you must have a template id -- an invoice / confirmation without any items cannot be completed.
 #'
-#' @param ids an df with the ids for the document (invoice_id,confirmation_id)
+#' @param df a df with the ids of the documents in the column id; to complete them it also needs template_id
+#' @param endpoint the endpoint of the documents, e.g. "confirmations" or "invoices"
 #' @param status_to_set a vector to set to either for confirmations: "clear"|"unclear"|"cancel"|"uncancel"
 #' for the invoice: "complete"
+#' @param billomat_api_key the billomat Api key
+#' @param billomat_id the billomat ID
 #' @export
 set_status_endpoint <- function(df,
                                 endpoint = "confirmations",
@@ -658,6 +666,8 @@ create_new_database <- function(billomatDB, content, data_db, keys_db) {
 #'
 #' @param ids a vector of ids numbers
 #' @param endpoint is the name of the endpoint
+#' @param billomatApiKey please provide your billomat Api key here
+#' @param billomatID please provide your billomat ID here
 #' @export
 get_comments <- function(ids,
                          endpoint = "confirmation",
@@ -777,9 +787,10 @@ create_entries_for_all_pages <- function(data) {
 #' this function downloads all client properties and saves them in the billomat db
 #'
 #' @param content the name of the tables you are interested in, this is one string
-#' @param per_page how many entries per page to get
 #' @param billomatApiKey please provide your billomat Api key here
 #' @param billomatID please provide your billomat ID here
+#' @param billomatDB the connection to the local billomat db
+#' @param encryption_key_db the key the entries are encrypted with
 #' @export
 get_all_client_properties <- function(content = "`client-property-values`",
                                       billomatApiKey = billomatApiKey,
@@ -1023,10 +1034,15 @@ post_comment <- function(billomat_id, billomat_api_key, comment, resource, entit
 #' post a single invoice to the billomat. Information for the xml has to be passed via xml dict.
 
 #' @param billomatID the billomat ID#'
-#' @param billomat_api_key The Billomat API key.
+#' @param billomatApiKey The Billomat API key.
 #' @param endpoint The endpoint you want to post (e.g., "invoices", "clients", etc.). Always resource in plural!
-#' @param entity_id The entity id of your object. Findable in the URL.
-#' @param ... Additional values corresponding to the resource (see Billomat API documentation).
+#' @param client_id The Billomat id of the client the invoice goes to.
+#' @param contact_id The Billomat id of the client's contact.
+#' @param confirmation_id The Billomat id of the confirmation the invoice is made from.
+#' @param invoice_intro The intro text of the invoice.
+#' @param reduction The reduction on the whole invoice.
+#' @param invoice_date The date of the invoice.
+#' @param note The note on the invoice. Default is empty.
 #' @return returns a list containing the invoice_id, confirmation_id and invoice_date
 
 #' @export
@@ -1104,7 +1120,7 @@ post_single_invoice <-
 #'
 #' @param confirmations2post a df with all the confirmations that will be posted
 #' @param billomatID the billomat ID#'
-#' @param billomat_api_key The Billomat API key.
+#' @param billomatApiKey The Billomat API key.
 #'
 #' @export
 post_all_invoices <- function(confirmations2post,
@@ -1133,11 +1149,9 @@ post_all_invoices <- function(confirmations2post,
 #' @param df_items the df containing the items that should be part of the respective invoice already posted.
 #' The df must contain the invoice_id
 #' @param billomatID the billomat ID
-#' @param billomat_api_key The Billomat API key.
+#' @param billomatApiKey The Billomat API key.
 #' @param endpoint The endpoint you want to post (e.g., "invoice-items", "confirmation-items"). Always resource in
 #'   plural!
-#' @param entity_id The entity id of your object. Findable in the URL.
-#' @param ... Additional values corresponding to the resource (see Billomat API documentation).
 #' @return returns a list containing posted_invoice_id
 #'
 #' @export
@@ -1220,7 +1234,7 @@ post_single_invoice_item <- function(df_items,
 #' @param df_items the df containing the items that should be part of the respective invoice already posted.
 #' The df must contain the invoice_id
 #' @param billomatID the billomat ID
-#' @param billomat_api_key The Billomat API key.
+#' @param billomatApiKey The Billomat API key.
 #'
 #' @return  The function returns a tibble with the posted confirmation_id and invoice_id
 #'
@@ -1265,10 +1279,11 @@ post_all_invoice_items <- function(df_items,
 #' post_complete_invoices
 #'
 #' This function takes the confirmations and items and turns them into an invoice
-#' @param df_items the df containing the items that should be part of the respective invoice already posted.
-#' The df must contain the invoice_id
 #' @param billomatID the billomat ID
-#' @param billomat_api_key The Billomat API key.
+#' @param billomatApiKey The Billomat API key.
+#' @param confirmations2post_df a df with all the confirmations that will be posted as invoices
+#' @param confirmations2post_items_df a df with the items of these confirmations; it is joined to the posted
+#'   invoices by confirmation_id and invoice_date
 #' @return  The functions returns a tibble with all posted ids
 #'
 #' @export
