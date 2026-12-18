@@ -2,8 +2,7 @@
 % Please edit documentation in R/extract_information_billomat_functions.R
 \name{get_extracted_information}
 \alias{get_extracted_information}
-\title{\subsection{extract the information from each note and put it in a long table}{
-}}
+\title{Extract the information from each note and put it in a long table}
 \usage{
 get_extracted_information(df, field)
 }
@@ -16,6 +15,5 @@ get_extracted_information(df, field)
 the data as df which has id and all information
 }
 \description{
-\subsection{extract the information from each note and put it in a long table}{
-}
+Extract the information from each note and put it in a long table
 }

@@ -95,12 +95,11 @@ extract_note <- function(df, field) {
 }
 
 
-#' ## extract the information from each note and put it in a long table
-
+#' Extract the information from each note and put it in a long table
+#'
 #' @param df the df which holds the data from which information is extracted
 #' @param field the name of the field that contains the data
 #' @return the data as df which has id and all information
-
 #' @export
 get_extracted_information <- function(df, field) {
   if (field == "description") {
