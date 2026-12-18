@@ -5,6 +5,13 @@
 ## select the relevant key to create columns
 ## dictionaries
 ## select the relevant key to create columns
+#' Columns of interest in each Billomat table
+#'
+#' Character vectors with the columns of interest in a Billomat table, one per table and named
+#' `<table>_columns`.
+#'
+#' @format A character vector of column names.
+#' @rdname billomat_columns
 #' @export
 invoice_items_columns <- c(
   "id",
@@ -21,12 +28,14 @@ invoice_items_columns <- c(
   "template_id"
 )
 
+#' @rdname billomat_columns
 #' @export
 articles_columns <- c("id",
                       "article_number",
                       "title",
                       "description")
 
+#' @rdname billomat_columns
 #' @export
 offers_columns <- c(
   "id",
@@ -53,6 +62,7 @@ offers_columns <- c(
 )
 
 
+#' @rdname billomat_columns
 #' @export
 offer_items_columns <- c(
   "id",
@@ -65,10 +75,12 @@ offer_items_columns <- c(
   "total_net",
   "total_net_unreduced"
 )
+#' @rdname billomat_columns
 #' @export
 templates_columns <- c("id",
                        "name",
                        "type")
+#' @rdname billomat_columns
 #' @export
 confirmations_columns <- c(
   "id",
@@ -93,6 +105,7 @@ confirmations_columns <- c(
   "template_id"
 )
 
+#' @rdname billomat_columns
 #' @export
 confirmation_items_columns <- c(
   "id",
@@ -110,6 +123,7 @@ confirmation_items_columns <- c(
 
 
 
+#' @rdname billomat_columns
 #' @export
 clients_columns <- c("id",
                      "created",
@@ -144,6 +158,7 @@ clients_columns <- c("id",
                      "address",
                      "revenue_net")
 
+#' @rdname billomat_columns
 #' @export
 invoices_columns <- c(
   "id",
