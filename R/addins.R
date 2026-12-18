@@ -15,7 +15,8 @@ extract_postgres_tables <- function(text) {
   text <- paste(text, collapse = "\n")
   tables <- character(0)
 
-  exprs <- tryCatch(parse(text = text), error = function(e) NULL)
+  # Code that does not parse is left to the regex fallback below
+  exprs <- tryCatch(parse(text = text), error = function(e) NULL) # nolint: silent_error_handler_linter.
 
   if (!is.null(exprs)) {
     # The tables named in e and in the calls inside it, in the order they appear

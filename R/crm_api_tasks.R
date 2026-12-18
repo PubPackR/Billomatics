@@ -294,7 +294,9 @@ create_crm_task <- function(headers, df) {
       if (row$status_code %in% c(200L, 201L)) {
         # The task exists from here on, even if its ID cannot be read back
         row$success <- TRUE
-        task_id <- tryCatch(jsonlite::fromJSON(content)$task$id, error = function(e) NULL)
+        # A body that is not JSON leaves task_id NULL, which the lines below report
+        task_id <- tryCatch(jsonlite::fromJSON(content)$task$id,
+                            error = function(e) NULL) # nolint: silent_error_handler_linter.
         if (length(task_id) == 1) {
           row$task_id <- as.integer(task_id)
         } else {

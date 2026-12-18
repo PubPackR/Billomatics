@@ -238,7 +238,11 @@ postgres_connect <- function(postgres_keys = NULL,
               "SELECT definition FROM pg_views WHERE schemaname = '%s' AND viewname = '%s'",
               parts[1], parts[2]
             ))$definition
-          }, error = function(e) NULL)
+          }, error = function(e) {
+            warning(sprintf("View %s: its new definition could not be read, the saved one is restored: %s",
+                            table_name, conditionMessage(e)), call. = FALSE)
+            NULL
+          })
           if (!is.null(fresh_def) && length(fresh_def) == 1) {
             idx <- which(paste0(saved_views$schemaname, ".", saved_views$viewname) == table_name)
             saved_views$definition[idx] <- fresh_def
@@ -250,6 +254,9 @@ postgres_connect <- function(postgres_keys = NULL,
       # Gesicherte Views wiederherstellen (mit Retry für Abhängigkeitsreihenfolge)
       if (nrow(saved_views) > 0) {
         remaining <- seq_len(nrow(saved_views))
+        # A view can fail because a view it depends on is not back yet, so failures are only
+        # reported after the last attempt, with that attempt's error
+        restore_errors <- rep(NA_character_, nrow(saved_views))
         for (attempt in 1:3) {
           failed <- c()
           for (i in remaining) {
@@ -258,14 +265,17 @@ postgres_connect <- function(postgres_keys = NULL,
             view_def <- saved_views$definition[i]
             view_full <- paste0(view_schema, ".", view_name)
 
-            success <- tryCatch({
+            restore_error <- tryCatch({
               sql <- sprintf('CREATE OR REPLACE VIEW "%s"."%s" AS %s', view_schema, view_name, view_def)
               DBI::dbExecute(con, sql)
               if (verbose) message(sprintf("✔ View wiederhergestellt: %s", view_full))
-              TRUE
-            }, error = function(e) FALSE)
+              NULL
+            }, error = function(e) conditionMessage(e))
 
-            if (!success) failed <- c(failed, i)
+            if (!is.null(restore_error)) {
+              failed <- c(failed, i)
+              restore_errors[i] <- restore_error
+            }
           }
           if (length(failed) == 0) break
           remaining <- failed
@@ -273,8 +283,8 @@ postgres_connect <- function(postgres_keys = NULL,
         # Verbliebene Fehler melden
         for (i in remaining) {
           if (i %in% failed) {
-            message(sprintf("⚠ View %s.%s konnte nicht wiederhergestellt werden",
-                            saved_views$schemaname[i], saved_views$viewname[i]))
+            message(sprintf("⚠ View %s.%s konnte nicht wiederhergestellt werden: %s",
+                            saved_views$schemaname[i], saved_views$viewname[i], restore_errors[i]))
           }
         }
       }
@@ -1046,7 +1056,11 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
 
         exists <- tryCatch({
           DBI::dbGetQuery(con, constraint_exists_query)
-        }, error = function(e) NULL)
+        }, error = function(e) {
+          warning(sprintf("FK %s: could not check whether it exists, adding it: %s",
+                          constraint_name, conditionMessage(e)), call. = FALSE)
+          NULL
+        })
 
         if (is.null(exists) || nrow(exists) == 0) {
           # Constraint anlegen
@@ -2484,13 +2498,12 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
         paste(batch, collapse = " UNION ALL ")
       ))
 
+      # A failed batch gives its error, which the branches below act on
       result <- tryCatch({
         ssh::ssh_exec_internal(ssh_session, combined_query)
-      }, error = function(e) {
-        NULL
-      })
+      }, error = function(e) e)
 
-      if (!is.null(result)) {
+      if (!inherits(result, "error")) {
         output <- rawToChar(result$stdout)
         lines <- strsplit(trimws(output), "\n")[[1]]
         lines <- lines[nchar(lines) > 0]
@@ -2520,7 +2533,7 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
       } else {
         # Einzelne Query fehlgeschlagen
         tbl_match <- regmatches(batch, regexpr("FROM [^ ]+", batch))
-        warning(sprintf("SSH-Query fehlgeschlagen (%s)", tbl_match))
+        warning(sprintf("SSH-Query fehlgeschlagen (%s): %s", tbl_match, conditionMessage(result)))
       }
     }
 
@@ -2624,7 +2637,11 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
     local_has_updated_at <- tryCatch({
       local_cols <- DBI::dbListFields(local_con, DBI::Id(schema = schema, table = table_name))
       "updated_at" %in% local_cols
-    }, error = function(e) FALSE)
+    }, error = function(e) {
+      warning(sprintf("%s: its local columns could not be read, it is downloaded again: %s",
+                      table, conditionMessage(e)), call. = FALSE)
+      FALSE
+    })
 
     if (!local_has_updated_at) {
       return(list(
@@ -2644,7 +2661,11 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
           schema, table_name
         )
       )
-    }, error = function(e) NULL)
+    }, error = function(e) {
+      warning(sprintf("%s: its local updated_at and row count could not be read: %s",
+                      table, conditionMessage(e)), call. = FALSE)
+      NULL
+    })
 
     if (is.null(local_stats)) {
       return(list(

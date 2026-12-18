@@ -40,7 +40,8 @@ billomat_get_xml <- function(call, wait_seconds = c(5, 30, 120), max_reset_wait 
     } else {
       status <- httr::status_code(response)
       body <- if (status < 400) {
-        tryCatch(xml2::read_xml(response$content), error = function(e) NULL)
+        # A body that is not XML is retried below and reported with its first 200 bytes
+        tryCatch(xml2::read_xml(response$content), error = function(e) NULL) # nolint: silent_error_handler_linter.
       } else {
         NULL
       }
