@@ -7,7 +7,7 @@ test_that("filter_positions_to_bill", {
     today = function(...) as.Date("2024-06-06")
   )
 
-  df_sap_posten <- openxlsx::read.xlsx(testthat::test_path("Copy of EXPORT_test.xlsx")) %>%
+  df_sap_posten <- openxlsx::read.xlsx(testthat::test_path("EXPORT_test.xlsx")) %>%
     filter(Document.Type %in% c(
       "SE",
       "SV",
