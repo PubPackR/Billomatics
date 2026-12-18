@@ -22,7 +22,8 @@ A feedback message in the console indicating success or failure. Returns TRUE on
 }
 \description{
 Adds a new column to an existing table in PostgreSQL.
-This function checks if the column already exists, and if not, it adds the specified column to the table with the given type.
+This function checks if the column already exists, and if not, it adds the specified column to the table with the
+given type.
 }
 \details{
 \itemize{

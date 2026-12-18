@@ -72,7 +72,8 @@ extract_note <- function(df, field) {
           `Produktbeschreibung` = "Produktbeschreibung"
         )
       ),
-      ## I want to make sure that there is always one whitespace before Laufzeitbeginn, Leistungsbeginn, Lauzfzeitende, Leistungsende
+      ## I want to make sure that there is always one whitespace before Laufzeitbeginn, Leistungsbeginn, Lauzfzeitende,
+      ## Leistungsende
       note = str_replace_all(
         note,
         "(?<!\\s)(Laufzeitbeginn|Leistungsbeginn|Laufzeitende|Leistungsende)",
@@ -535,7 +536,7 @@ get_impressions_and_bonus <- function(df, field2extract = "description") {
 }
 
 #----------------------------------------------------------------------------------------------------------------#
-##------------------------------------ Functions to create documents export to jp5 ----------------------------------------------
+##------------------------------------ Functions to create documents export to jp5 -------------------------------
 #----------------------------------------------------------------------------------------------------------------#
 
 #' get_invoice_information_from_document
@@ -608,7 +609,8 @@ get_invoice_information_from_document <- function(
 #' This function takes a dataframe with comments and turns them into a table containing the reported performance
 #' @param df_comments The dataframe with all the comments downloaded
 #' @param document_type This passes the origin of the comment - visible in the comment_df NAME_id
-#' @param desired_information What information from the comments should be returned, the invoice details OR CPC performance
+#' @param desired_information What information from the comments should be returned, the invoice details OR CPC
+#'   performance
 #' @return The function returns a df with either the extra billing informations in a table or the CPC performance
 #'
 #' @export
@@ -663,7 +665,8 @@ get_information_from_comments <- function(
 #' in the document.
 #' @param df_Billing_information_comment the dataframe containing the extracted information of comments
 #' @param df_Billing_information_document the dataframe containing the extracted information of the document
-#' @return The function returns one dataframe with the document_id, key col containing the name of the information and value its value.
+#' @return The function returns one dataframe with the document_id, key col containing the name of the information and
+#'   value its value.
 #'
 #' @export
 consolidate_invoice_information <- function(

@@ -12,7 +12,8 @@ get_shiny_data_path(
 \arguments{
 \item{file}{(optional) The path to the file inside the default location}
 
-\item{path_to_shiny_files}{(optional) the path to the folder where all shiny files are stored. The files of this app are stored in path_to_shiny_files/name_of_the_app}
+\item{path_to_shiny_files}{(optional) the path to the folder where all shiny files are stored. The files of this app
+are stored in path_to_shiny_files/name_of_the_app}
 }
 \value{
 The path to the file

@@ -110,7 +110,8 @@ create_document_level_fields <- function(df_positions,
 
 #' create_header_billing_info_text
 #'
-#' this function uses are table with all fields for billing information and creates a wide table to show it on the billing doc
+#' this function uses are table with all fields for billing information and creates a wide table to show it on the
+#' billing doc
 #' @param df_positions the positions that need to get the billing information attached to
 #' @param df_information_bill The df containing the billing information after comments and intro/ note were consolidated
 #' @return The function returns the information added to the fields and shortened to 50 characters

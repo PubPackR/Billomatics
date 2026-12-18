@@ -16,7 +16,8 @@
 #' this function calls the crm api and downloads the cal_events (past and future) to all contact.
 
 #' @param api_key the api key you have to provide
-#' @param pages the setting to set a maximum number of pages to download, with 1000 pages as default (one page includes 250 entries)
+#' @param pages the setting to set a maximum number of pages to download, with 1000 pages as default (one page includes
+#'   250 entries)
 #' @return the tibble which contains all information of every member at the cal_events
 
 #' @export

@@ -194,7 +194,8 @@ insert_job_request <- function(con, job_name) {
 #'
 #' @param con Database connection object (DBI connection)
 #' @param job_name Character string identifying the job
-#' @param max_age_seconds Numeric. Maximum age in seconds for stuck requests before auto-cleanup (default: NULL, no cleanup)
+#' @param max_age_seconds Numeric. Maximum age in seconds for stuck requests before auto-cleanup (default: NULL, no
+#'   cleanup)
 #'
 #' @return List with request_id and request_time, or NULL if queue is empty
 #'

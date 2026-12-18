@@ -25,9 +25,11 @@ If the old and new table names are in different schemas, the table will be moved
 }
 \details{
 \itemize{
-\item If the \code{old_name} or \code{new_name} includes both schema and table (i.e., \code{schema.table} format), the schema is extracted automatically.
+\item If the \code{old_name} or \code{new_name} includes both schema and table (i.e., \code{schema.table} format), the schema is
+extracted automatically.
 \item The function checks if the old table exists and ensures that the new table name is not already in use.
-\item If the old and new table names are in different schemas, the function will rename and move the table across schemas.
+\item If the old and new table names are in different schemas, the function will rename and move the table across
+schemas.
 \item If the old and new table names are in the same schema, the function will only rename the table.
 }
 }

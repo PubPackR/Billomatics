@@ -135,7 +135,8 @@ write_data_to_console <- function(df) {
 #' If file is left empty it returns the default location where data files of this app are stored
 
 #' @param file (optional) The path to the file inside the default location
-#' @param path_to_shiny_files (optional) the path to the folder where all shiny files are stored. The files of this app are stored in path_to_shiny_files/name_of_the_app
+#' @param path_to_shiny_files (optional) the path to the folder where all shiny files are stored. The files of this app
+#'   are stored in path_to_shiny_files/name_of_the_app
 #' @return The path to the file
 
 #' @export

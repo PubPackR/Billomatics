@@ -44,7 +44,8 @@ via a secure prompt (\code{getPass::getPass}) and retries once.
 }
 \examples{
 \dontrun{
-result <- connect_with_retry(postgres_keys, local_pw, local_host, local_port, local_user, local_dbname, ssl_cert_path)
+result <- connect_with_retry(postgres_keys, local_pw, local_host, local_port, local_user,
+                             local_dbname, ssl_cert_path)
 con <- result$connection
 local_pw <- result$local_pw
 }

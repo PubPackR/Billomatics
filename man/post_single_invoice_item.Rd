@@ -17,7 +17,8 @@ The df must contain the invoice_id}
 
 \item{billomatID}{the billomat ID}
 
-\item{endpoint}{The endpoint you want to post (e.g., "invoice-items", "confirmation-items"). Always resource in plural!}
+\item{endpoint}{The endpoint you want to post (e.g., "invoice-items", "confirmation-items"). Always resource in
+plural!}
 
 \item{billomat_api_key}{The Billomat API key.}
 

@@ -123,7 +123,8 @@ revenue_month <-
       dplyr::filter(time_period %in% previous_period,
                     is.finite(revenue))
 
-    ## get all the customers that have at least one order that ends in the previous year,so that they are truly recurring
+    ## get all the customers that have at least one order that ends in the previous year,so that they are truly
+    ## recurring
     potential_recurrent_customers <-
       df_past %>%
       dplyr::select(Kunde, confirmation_number) %>%
@@ -224,14 +225,16 @@ compute_revenue_month <- function(df) {
     ) %>%
     dplyr::ungroup()
   years_of_interest <- sort(unique(df$time_period))
-  # instead of subtracting one year - which was possible with just -1, I had to subtract the month - for this I had to explicitly use a date notation
+  # instead of subtracting one year - which was possible with just -1, I had to subtract the month - for this I had to
+  # explicitly use a date notation
   purrr::map_dfr(years_of_interest, ~ revenue_month(df, ., . - 1, revenue))
 }
 
 
 #' yearly_nrr_for_month
 #'
-#' This is a helper function where I compute the nrr and dbner, the nrr and dbner can either be for the company or overall.
+#' This is a helper function where I compute the nrr and dbner, the nrr and dbner can either be for the company or
+#' overall.
 #' The function is called within the compute_nrr_for_month() which also passes the data
 #'
 #' @param df date frame containing the months and revenue streams
@@ -267,7 +270,8 @@ yearly_nrr_for_month <-
                     is.finite(revenue))
     past_revenue_sum <- sum(df_past$revenue)
 
-    ## get all the customers that have at least one order that ends in the previous year,so that they are truly recurring
+    ## get all the customers that have at least one order that ends in the previous year,so that they are truly
+    ## recurring
     potential_recurrent_customers <-
       df_past %>%
       dplyr::select(Kunde, confirmation_number) %>%
@@ -294,7 +298,8 @@ yearly_nrr_for_month <-
                         # the current order is a second order that started in the previous period
                         (Kunde %in% potential_recurrent_customers$Kunde[potential_recurrent_customers$orderNumber >
                                                                           1]) |
-                          # second possible case the order is a new order AND customer was in the past period - this also applies to all cases given the Auftragsdatum
+                          # second possible case the order is a new order AND customer was in the past period - this
+                          # also applies to all cases given the Auftragsdatum
                           (
                             Kunde %in% potential_recurrent_customers$Kunde &
                               !(confirmation_number %in% potential_recurrent_customers$confirmation_number)
@@ -589,7 +594,8 @@ compute_yearly_nrr_month <-
     }
 
     years_of_interest <- sort(unique(df$time_period))
-    # instead of subtracting one year - which was possible with just -1, I had to subtract the month - for this I had to explicitly use a date notation
+    # instead of subtracting one year - which was possible with just -1, I had to subtract the month - for this I had to
+    # explicitly use a date notation
     purrr::map_dfr(
       years_of_interest,
       ~ yearly_nrr_for_month(df, ., . - 1, revenue, focus_company, focus_year)

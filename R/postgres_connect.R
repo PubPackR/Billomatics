@@ -10,12 +10,14 @@
 #' @param con An existing PostgreSQL connection object. If `NULL`, a new connection will be established.
 #' @param postgres_keys A list of credentials for the production database (required if `con = NULL` in server mode).
 #'        Required fields: `password`, `user`, `dbname`, `host`, `port`.
-#' @param update_local_tables Logical. If `TRUE`, tables are intelligently updated: only tables with an `updated_at` column
+#' @param update_local_tables Logical. If `TRUE`, tables are intelligently updated: only tables with an `updated_at`
+#'   column
 #'        are checked, and updates occur only when max(updated_at) on server > local or row count differs.
 #'        If `FALSE` (default), only missing local tables will be downloaded.
 #' @param ssh_key_path Path to the SSH key used to access the production database.
 #' @param ssl_cert_path Path to the SSL certificate file for the database connection.
-#' @param local_dbname, local_host, local_port, local_user, local_pw Parameters for configuring the local database connection.
+#' @param local_dbname, local_host, local_port, local_user, local_pw Parameters for configuring the local database
+#'   connection.
 #' @param local_password_is_product Logical. No longer used: since 0.0.0.9179 the table sync needs no decrypt
 #'        key. Kept so existing calls keep working.
 #' @param load_in_memory Logical. Currently not used. Default is `FALSE`.
@@ -26,8 +28,10 @@
 #' @param path_to_keys_db Character. No longer used: since 0.0.0.9179 the table sync reads no keys database.
 #'        Kept so existing calls keep working.
 #' @param path_to_user_db Character. No longer used, as `path_to_keys_db`.
-#' @param force_interactive Logical. If `TRUE`, forces interactive mode (local database connection) even if `interactive()` returns `FALSE`.
-#'        If `FALSE`, forces non-interactive mode (production database connection). If `NULL` (default), uses the result of `interactive()`.
+#' @param force_interactive Logical. If `TRUE`, forces interactive mode (local database connection) even if
+#'   `interactive()` returns `FALSE`.
+#'        If `FALSE`, forces non-interactive mode (production database connection). If `NULL` (default), uses the result
+#'        of `interactive()`.
 #'
 #' @return Returns a connection object to the local database if a new connection is established.
 #'         If a connection is passed in via `con`, it is returned unchanged.
@@ -35,8 +39,10 @@
 #' @details
 #' - In interactive mode, if no connection is passed, the user will be prompted to enter the local database password.
 #' - In server mode, a connection will only be established if `con` is `NULL`.
-#' - If tables are specified, the function checks whether they already exist locally (unless `update_local_tables = TRUE`).
-#' - With `update_local_tables = TRUE`, an SSH connection is established to intelligently check which tables need updating:
+#' - If tables are specified, the function checks whether they already exist locally (unless
+#'   `update_local_tables = TRUE`).
+#' - With `update_local_tables = TRUE`, an SSH connection is established to intelligently check which tables need
+#'   updating:
 #'   - Tables without an `updated_at` column are skipped
 #'   - Tables are only updated if max(updated_at) differs or row count has changed
 #' - Missing or outdated tables will be automatically synchronized from the production environment.
@@ -346,7 +352,8 @@ recursive_search <- function(x) {
 #' @seealso \code{\link[getPass]{getPass}}
 #' @examples
 #' \dontrun{
-#' result <- connect_with_retry(postgres_keys, local_pw, local_host, local_port, local_user, local_dbname, ssl_cert_path)
+#' result <- connect_with_retry(postgres_keys, local_pw, local_host, local_port, local_user,
+#'                              local_dbname, ssl_cert_path)
 #' con <- result$connection
 #' local_pw <- result$local_pw
 #' }
@@ -493,9 +500,12 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
 #'
 #' @param table A single fully qualified table name (e.g., `"schema.table"`) to retrieve from the remote database.
 #' @param local_con A live DBI connection to the local target database. Must be provided if `load_in_memory = FALSE`.
-#' @param ssh_key_path File path to the private SSH key used to connect to the production environment. If `NULL`, a default path is assumed.
-#' @param load_in_memory Logical. If `TRUE`, data is kept in memory (e.g. for testing or lightweight workflows). Not yet implemented.
-#' @param load_functions_to_db Logical. If `TRUE` (default), all PostgreSQL functions from the remote DB are imported into the local DB.
+#' @param ssh_key_path File path to the private SSH key used to connect to the production environment. If `NULL`, a
+#'   default path is assumed.
+#' @param load_in_memory Logical. If `TRUE`, data is kept in memory (e.g. for testing or lightweight workflows). Not yet
+#'   implemented.
+#' @param load_functions_to_db Logical. If `TRUE` (default), all PostgreSQL functions from the remote DB are imported
+#'   into the local DB.
 #' @param preset_ssh_key Optional string name to select from preconfigured SSH key paths (e.g. `"ci"`).
 #' @param available_tables Character vector of all known tables (optional). Used to assist metadata writing.
 #' @param chunk_size Integer. Number of rows to process at once when downloading the table. Default is `10000`.
@@ -2147,7 +2157,8 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
 
 #' postgres_connect_intern_function
 #'
-#' Stellt eine Verbindung zu einer PostgreSQL-Datenbank her – lokal oder produktiv –, abhängig von der Umgebung (interaktiv oder nicht).
+#' Stellt eine Verbindung zu einer PostgreSQL-Datenbank her – lokal oder produktiv –, abhängig von der Umgebung
+#' (interaktiv oder nicht).
 #'
 #' @param local_host Hostname der lokalen Datenbank. Standard ist `"localhost"`.
 #' @param local_port Port der lokalen Datenbank. Standard ist `5432`.
@@ -2159,8 +2170,10 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
 #'   - `postgres_keys[[3]]`: Name der Datenbank
 #'   - `postgres_keys[[4]]`: Hostname
 #'   - `postgres_keys[[5]]`: Port (als Zahl)
-#' @param local_pw Optionales Passwort für die lokale Datenbankverbindung. Wird in interaktiver Umgebung abgefragt, falls nicht angegeben.
-#' @param ssl_cert_path Pfad zur SSL-Zertifikatsdatei für die Verbindung zur Produktionsdatenbank. Standard ist `"../../metabase-data/postgres/eu-central-1-bundle.pem"`.
+#' @param local_pw Optionales Passwort für die lokale Datenbankverbindung. Wird in interaktiver Umgebung abgefragt,
+#'   falls nicht angegeben.
+#' @param ssl_cert_path Pfad zur SSL-Zertifikatsdatei für die Verbindung zur Produktionsdatenbank. Standard ist
+#'   `"../../metabase-data/postgres/eu-central-1-bundle.pem"`.
 #'
 #' @return Ein `pool::dbPool`-Objekt, falls die Verbindung erfolgreich war. Andernfalls wird ein Fehler ausgelöst.
 #'
@@ -2168,7 +2181,8 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
 #' - In interaktiven Sessions (`interactive() == TRUE`) wird eine Verbindung zur lokalen PostgreSQL-Datenbank aufgebaut.
 #'   - Existiert die angegebene lokale Datenbank nicht, wird sie automatisch erstellt.
 #'   - Falls `local_pw` nicht angegeben ist, wird das Passwort via `getPass::getPass()` sicher abgefragt.
-#' - In nicht-interaktiven Sessions (z. B. auf Servern) wird die Verbindung zur Produktionsdatenbank aufgebaut – mit SSL-Verschlüsselung und übergebener Zertifikatsdatei.
+#' - In nicht-interaktiven Sessions (z. B. auf Servern) wird die Verbindung zur Produktionsdatenbank aufgebaut – mit
+#'   SSL-Verschlüsselung und übergebener Zertifikatsdatei.
 #' - Verbindungsfehler lösen einen spezifischen Fehler mit erklärender Meldung aus.
 #'
 #' @examples

@@ -17,8 +17,10 @@
 
 #' @param api_key the api key you have to provide
 #' @param tag_to_export the setting to set a tag-string for which all person_ids should be loaded
-#' @param pages the setting to set a maximum number of pages to download, with 1000 pages as default (one page includes 250 entries)
-#' @return the tibble which contains all person_ids with the defined tag, the dates when it was created and updated and the method and account who assigned it
+#' @param pages the setting to set a maximum number of pages to download, with 1000 pages as default (one page includes
+#'   250 entries)
+#' @return the tibble which contains all person_ids with the defined tag, the dates when it was created and updated and
+#'   the method and account who assigned it
 
 #' @export
 get_central_station_single_tags <- function(api_key, tag_to_export, pages = 1000) {
@@ -93,7 +95,8 @@ get_central_station_single_tags <- function(api_key, tag_to_export, pages = 1000
 #'
 #' @param headers the header informations you have to send with your request
 #' @param df the dataframe which should include the following fields:
-#' @return Tibble with created tag data (id, name, attachable_id, attachable_type, created_at, etc.) or NULL if no rows processed
+#' @return Tibble with created tag data (id, name, attachable_id, attachable_type, created_at, etc.) or NULL if no rows
+#'   processed
 #'
 #' @export
 add_crm_tag <- function(headers, df) {

@@ -3,7 +3,8 @@
 #' @param df_current_contracts The df with the contracts, each contract and product has on row
 #' @param reale_starts_df The df which contains the real running times, given the campaigns started
 #' @param this_period this should be a lubridate interval in which the period of starts is given
-#' @param planned_start when true it returns campaigns based on the contracted start date, when false for the real starting date
+#' @param planned_start when true it returns campaigns based on the contracted start date, when false for the real
+#'   starting date
 #' @return The function returns the all the contracts that started
 #'
 #' @export

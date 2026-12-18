@@ -10,9 +10,11 @@
 #' @return A logical value indicating success (`TRUE`) or failure (`FALSE`). Additionally, a message will be printed
 #' indicating whether the renaming was successful or if there was an error.
 #' @details
-#' - If the `old_name` or `new_name` includes both schema and table (i.e., `schema.table` format), the schema is extracted automatically.
+#' - If the `old_name` or `new_name` includes both schema and table (i.e., `schema.table` format), the schema is
+#'   extracted automatically.
 #' - The function checks if the old table exists and ensures that the new table name is not already in use.
-#' - If the old and new table names are in different schemas, the function will rename and move the table across schemas.
+#' - If the old and new table names are in different schemas, the function will rename and move the table across
+#'   schemas.
 #' - If the old and new table names are in the same schema, the function will only rename the table.
 #'
 #' @examples
@@ -97,7 +99,8 @@ postgres_rename_table <- function(con, schema, old_name, new_name) {
 #' postgres_add_column
 #'
 #' Adds a new column to an existing table in PostgreSQL.
-#' This function checks if the column already exists, and if not, it adds the specified column to the table with the given type.
+#' This function checks if the column already exists, and if not, it adds the specified column to the table with the
+#' given type.
 #'
 #' @param con The database connection object, created using DBI.
 #' @param schema The schema where the table is located.
@@ -242,10 +245,12 @@ postgres_change_column_type <- function(con, schema, table, column_name, new_col
 #' @param con The database connection object, created using DBI.
 #' @param schema The schema where the table will be created.
 #' @param table The name of the table to be created.
-#' @param columns A named vector where names are column names and values are data types (e.g., c("column1" = "integer", "column2" = "text")).
+#' @param columns A named vector where names are column names and values are data types (e.g., c("column1" = "integer",
+#'   "column2" = "text")).
 #' @return A feedback message in the console indicating success or failure. Returns TRUE on success, FALSE on failure.
 #' @details
-#' - The function first checks if the schema is provided either via the `schema` argument or embedded in the `table` argument as 'schema.table'.
+#' - The function first checks if the schema is provided either via the `schema` argument or embedded in the `table`
+#'   argument as 'schema.table'.
 #' - The table creation SQL query is dynamically constructed from the provided column names and data types.
 #' - If the table creation is successful, a success message is shown, and the function returns `TRUE`.
 #' - If any error occurs during table creation, an error message is shown, and the function returns `FALSE`.
@@ -254,7 +259,8 @@ postgres_change_column_type <- function(con, schema, table, column_name, new_col
 #' \dontrun{
 #' # Example usage:
 #' connection <- DBI::dbConnect(RPostgres::Postgres(), dbname = "my_database")
-#' postgres_create_table(connection, "raw", "new_table", c("id" = "integer", "name" = "text", "created_at" = "timestamp"))
+#' postgres_create_table(connection, "raw", "new_table",
+#'                       c("id" = "integer", "name" = "text", "created_at" = "timestamp"))
 #' }
 #'
 #' @export
@@ -296,9 +302,11 @@ postgres_create_table <- function(con, schema, table, columns) {
 #' @param table The name of the table to be dropped.
 #' @return A feedback message in the console indicating success or failure. Returns TRUE on success, FALSE on failure.
 #' @details
-#' - The function first checks if the schema is provided either via the `schema` argument or embedded in the `table` argument as 'schema.table'.
+#' - The function first checks if the schema is provided either via the `schema` argument or embedded in the `table`
+#'   argument as 'schema.table'.
 #' - The SQL query to drop the table is constructed and executed.
-#' - If the table exists, it will be dropped. If it doesn't exist, no error will occur due to the `IF EXISTS` clause in the SQL statement.
+#' - If the table exists, it will be dropped. If it doesn't exist, no error will occur due to the `IF EXISTS` clause in
+#'   the SQL statement.
 #' - If the operation is successful, a success message is shown, and the function returns `TRUE`.
 #' - If any error occurs during table deletion, an error message is shown, and the function returns `FALSE`.
 #'

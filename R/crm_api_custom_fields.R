@@ -115,7 +115,8 @@ get_crm_custom_fields <- function(headers, df) {
 
 #' @param headers the header informations you have to send with your request
 #' @param df the dataframe which should include the following fields:
-#' @return Tibble with created custom_field data (id, custom_fields_type_id, name, attachable_id, etc.) or NULL if no rows processed
+#' @return Tibble with created custom_field data (id, custom_fields_type_id, name, attachable_id, etc.) or NULL if no
+#'   rows processed
 
 #' @export
 add_crm_custom_fields <- function(headers, df) {

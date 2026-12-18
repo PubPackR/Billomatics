@@ -1,18 +1,24 @@
 
 #' custom_aggregate_data
 #'
-#' This function aggregates monthly data across a data.frame by applying an aggregate_function and respecting Categories.
+#' This function aggregates monthly data across a data.frame by applying an aggregate_function and respecting
+#' Categories.
 #' It can be either used to aggregate data for a bar chart or display as an aggregated table.
 
 #' @param df the data.frame to aggregate over
-#' @param Monat choose Date Column to calculate Monat upon; "Auftragsmonat" for order month or "Month" for booking month of earnings
-#' @param Category_Column choose column with factors to aggregate by; Default is "Product_short" to aggregate by Studyflixs' products
+#' @param Monat choose Date Column to calculate Monat upon; "Auftragsmonat" for order month or "Month" for booking month
+#'   of earnings
+#' @param Category_Column choose column with factors to aggregate by; Default is "Product_short" to aggregate by
+#'   Studyflixs' products
 #' @param Start_Date Start date to start aggregating data in data.frame
 #' @param End_Date End date to end aggregating data in data.frame
-#' @param turn_2_wide boolean wether to plot data or show as table; TRUE: pivots table, use to show summary table; FALSE: default, use to generate plot with aggregated data
-#' @param aggregate_function function to aggregate data by; Default is "sum"; the other possible aggregate_function is "count"
+#' @param turn_2_wide boolean wether to plot data or show as table; TRUE: pivots table, use to show summary table;
+#'   FALSE: default, use to generate plot with aggregated data
+#' @param aggregate_function function to aggregate data by; Default is "sum"; the other possible aggregate_function is
+#'   "count"
 #' @param dependenet_variable column in df to apply aggregate_function to; Default is "MonthlyRevenue"
-#' @returns the aggregated data.frame indexed by months; if turn_2_wide = TRUE then Categories in columns and column "Summe" is added to the right of the aggregated data.frame
+#' @returns the aggregated data.frame indexed by months; if turn_2_wide = TRUE then Categories in columns and column
+#'   "Summe" is added to the right of the aggregated data.frame
 
 #' @export
 custom_aggregate_data <- function(df,

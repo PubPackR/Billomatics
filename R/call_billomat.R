@@ -17,7 +17,8 @@ billomat_wait <- function(seconds) {
 #'
 #' GETs a Billomat API url and parses the body as XML. A transport error, a response with an
 #' HTTP error or a body that is not XML (error page, rate limit, empty body) is requested
-#' again after a pause; after a 429 the pause lasts until `x-rate-limit-reset`. Only when every attempt fails does it stop, with the HTTP status and the start of
+#' again after a pause; after a 429 the pause lasts until `x-rate-limit-reset`. Only when every attempt fails does it
+#' stop, with the HTTP status and the start of
 #' the body, never the url (it carries the API key).
 #' @param call the full request url
 #' @param wait_seconds pauses before the second, third, ... attempt; its length plus one is
@@ -446,7 +447,8 @@ download_all_tables <- function(content,
 
 #' set_status_endpoint
 #'
-#' this function sets the status of endpoints to the respective state. Important: for the confirmation / invoice to be completed
+#' this function sets the status of endpoints to the respective state. Important: for the confirmation / invoice to be
+#' completed
 #' you must have a template id -- an invoice / confirmation without any items cannot be completed.
 #'
 #' @param ids an df with the ids for the document (invoice_id,confirmation_id)
@@ -1126,7 +1128,8 @@ post_all_invoices <- function(confirmations2post,
 #' The df must contain the invoice_id
 #' @param billomatID the billomat ID
 #' @param billomat_api_key The Billomat API key.
-#' @param endpoint The endpoint you want to post (e.g., "invoice-items", "confirmation-items"). Always resource in plural!
+#' @param endpoint The endpoint you want to post (e.g., "invoice-items", "confirmation-items"). Always resource in
+#'   plural!
 #' @param entity_id The entity id of your object. Findable in the URL.
 #' @param ... Additional values corresponding to the resource (see Billomat API documentation).
 #' @return returns a list containing posted_invoice_id

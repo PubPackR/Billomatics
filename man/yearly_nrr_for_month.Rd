@@ -30,6 +30,7 @@ yearly_nrr_for_month(
 returns a tibble with a calculated NRR
 }
 \description{
-This is a helper function where I compute the nrr and dbner, the nrr and dbner can either be for the company or overall.
+This is a helper function where I compute the nrr and dbner, the nrr and dbner can either be for the company or
+overall.
 The function is called within the compute_nrr_for_month() which also passes the data
 }

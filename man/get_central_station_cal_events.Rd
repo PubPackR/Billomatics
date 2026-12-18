@@ -9,7 +9,8 @@ get_central_station_cal_events(api_key, pages = 1000)
 \arguments{
 \item{api_key}{the api key you have to provide}
 
-\item{pages}{the setting to set a maximum number of pages to download, with 1000 pages as default (one page includes 250 entries)}
+\item{pages}{the setting to set a maximum number of pages to download, with 1000 pages as default (one page includes
+250 entries)}
 }
 \value{
 the tibble which contains all information of every member at the cal_events

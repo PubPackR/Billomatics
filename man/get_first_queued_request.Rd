@@ -11,7 +11,8 @@ get_first_queued_request(con, job_name, max_age_seconds = NULL)
 
 \item{job_name}{Character string identifying the job}
 
-\item{max_age_seconds}{Numeric. Maximum age in seconds for stuck requests before auto-cleanup (default: NULL, no cleanup)}
+\item{max_age_seconds}{Numeric. Maximum age in seconds for stuck requests before auto-cleanup (default: NULL, no
+cleanup)}
 }
 \value{
 List with request_id and request_time, or NULL if queue is empty

@@ -18,8 +18,10 @@
 #' @param api_key the api key you have to provide
 #' @param company_id optional company_id to load a single company (default: NULL loads all companies)
 #' @param positions True if the company positions (and person_ids) should also get exported
-#' @param pages the setting to set a maximum number of pages to download, with 2000 pages as default (one page includes 250 entries)
-#' @param includes character vector of includes to request from the API (e.g., c("custom_fields", "addrs", "tels", "emails"))
+#' @param pages the setting to set a maximum number of pages to download, with 2000 pages as default (one page includes
+#'   250 entries)
+#' @param includes character vector of includes to request from the API (e.g., c("custom_fields", "addrs", "tels",
+#'   "emails"))
 #' @return the tibble which contains all information, this can be stored in a single vector or lists
 
 #' @export

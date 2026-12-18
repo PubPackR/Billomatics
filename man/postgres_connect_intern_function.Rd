@@ -33,15 +33,18 @@ postgres_connect_intern_function(
 \item \code{postgres_keys[[5]]}: Port (als Zahl)
 }}
 
-\item{local_pw}{Optionales Passwort für die lokale Datenbankverbindung. Wird in interaktiver Umgebung abgefragt, falls nicht angegeben.}
+\item{local_pw}{Optionales Passwort für die lokale Datenbankverbindung. Wird in interaktiver Umgebung abgefragt,
+falls nicht angegeben.}
 
-\item{ssl_cert_path}{Pfad zur SSL-Zertifikatsdatei für die Verbindung zur Produktionsdatenbank. Standard ist \code{"../../metabase-data/postgres/eu-central-1-bundle.pem"}.}
+\item{ssl_cert_path}{Pfad zur SSL-Zertifikatsdatei für die Verbindung zur Produktionsdatenbank. Standard ist
+\code{"../../metabase-data/postgres/eu-central-1-bundle.pem"}.}
 }
 \value{
 Ein \code{pool::dbPool}-Objekt, falls die Verbindung erfolgreich war. Andernfalls wird ein Fehler ausgelöst.
 }
 \description{
-Stellt eine Verbindung zu einer PostgreSQL-Datenbank her – lokal oder produktiv –, abhängig von der Umgebung (interaktiv oder nicht).
+Stellt eine Verbindung zu einer PostgreSQL-Datenbank her – lokal oder produktiv –, abhängig von der Umgebung
+(interaktiv oder nicht).
 }
 \details{
 \itemize{
@@ -50,7 +53,8 @@ Stellt eine Verbindung zu einer PostgreSQL-Datenbank her – lokal oder produkti
 \item Existiert die angegebene lokale Datenbank nicht, wird sie automatisch erstellt.
 \item Falls \code{local_pw} nicht angegeben ist, wird das Passwort via \code{getPass::getPass()} sicher abgefragt.
 }
-\item In nicht-interaktiven Sessions (z. B. auf Servern) wird die Verbindung zur Produktionsdatenbank aufgebaut – mit SSL-Verschlüsselung und übergebener Zertifikatsdatei.
+\item In nicht-interaktiven Sessions (z. B. auf Servern) wird die Verbindung zur Produktionsdatenbank aufgebaut – mit
+SSL-Verschlüsselung und übergebener Zertifikatsdatei.
 \item Verbindungsfehler lösen einen spezifischen Fehler mit erklärender Meldung aus.
 }
 }
