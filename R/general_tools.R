@@ -43,18 +43,24 @@ generate_password <- function(length = 10) {
 
 #' Uniform random indices from a cryptographic source (internal)
 #'
-#' @param n Size of the range 1..n, at most 256.
+#' @param n Size of the range 1..n, at most `.Machine$integer.max`.
 #' @param size Number of indices.
 #' @return An integer vector of `size` indices in 1..n.
 #' @noRd
 secure_random_index <- function(n, size) {
   # ---- start ---- #
+  # As many bytes per draw as n needs: one up to 256, two up to 65536, and so on.
+  # With one byte for every n, a range above 256 had nothing to draw from
+  n_bytes <- 1
+  while (256^n_bytes < n) n_bytes <- n_bytes + 1
+  draw_range <- 256^n_bytes
+  # Draws at or above the last multiple of n are dropped, so every index is equally likely
+  limit <- draw_range - draw_range %% n
   indices <- integer()
-  # Bytes at or above the last multiple of n are dropped, so every index is equally likely
-  limit <- 256L - 256L %% n
   while (length(indices) < size) {
-    bytes <- as.integer(openssl::rand_bytes(2 * size))
-    indices <- c(indices, bytes[bytes < limit] %% n + 1L)
+    bytes <- matrix(as.integer(openssl::rand_bytes(n_bytes * 2 * size)), nrow = n_bytes)
+    draws <- colSums(bytes * 256^(seq_len(n_bytes) - 1))
+    indices <- c(indices, as.integer(draws[draws < limit] %% n) + 1L)
   }
   indices[seq_len(size)]
 }

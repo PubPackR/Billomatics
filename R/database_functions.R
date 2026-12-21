@@ -64,8 +64,8 @@ custom_decrypt_db <- function(df, columns_to_decrypt, key = NULL) {
 #' - By default, the "id" column is excluded from updates. Set `allow_manual_id = TRUE` to include it.
 #' - With `match_cols = "id"` and `allow_manual_id = FALSE` the ids are not written, so every row is inserted as a
 #'   new one. Combined with `delete_missing = TRUE` the function stops before any write.
-#' - A row with NA in a `match_cols` column never matches a stored row: it is inserted as a new row, with a warning.
-#'   With `delete_missing = TRUE` the function stops before any write.
+#' - A row with NA in a `match_cols` column (in a list column: a NULL or empty element) never matches a stored row:
+#'   it is inserted as a new row, with a warning. With `delete_missing = TRUE` the function stops before any write.
 #' - A temporary table is created and used to perform the UPSERT. POSIXct columns are sent with microsecond
 #'   precision, list columns for array columns as quoted array literals (NA elements become NULL), and column names
 #'   are quoted.
@@ -164,7 +164,12 @@ postgres_upsert_data <- function(con, schema, table, data,
   # A key with NA never matches a stored row, so its row is inserted again on every run. With
   # delete_missing the same call would delete it again, with every other row whose key is NA
   key_cols <- intersect(if (id_not_written) setdiff(match_cols, "id") else match_cols, colnames(data))
-  na_key_rows <- if (length(key_cols) > 0) sum(!stats::complete.cases(data[key_cols])) else 0
+  # A list column (an array key) is NULL in the database where its element is NULL or empty, which
+  # is also where pg_array_literal() gives NA; complete.cases() cannot take a list column at all
+  key_is_na <- function(values) {
+    if (is.list(values)) vapply(values, function(x) is.null(x) || length(x) == 0, logical(1)) else is.na(values)
+  }
+  na_key_rows <- sum(Reduce(`|`, lapply(data[key_cols], key_is_na), rep(FALSE, nrow(data))))
   if (na_key_rows > 0) {
     na_key_message <- paste0(na_key_rows, " row(s) have NA in the match_cols (", paste(key_cols, collapse = ", "), ")")
     if (delete_missing) {

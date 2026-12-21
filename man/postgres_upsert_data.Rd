@@ -51,8 +51,8 @@ and automatically generated IDs (e.g., serial) can be returned if requested.
 \item By default, the "id" column is excluded from updates. Set \code{allow_manual_id = TRUE} to include it.
 \item With \code{match_cols = "id"} and \code{allow_manual_id = FALSE} the ids are not written, so every row is inserted as a
 new one. Combined with \code{delete_missing = TRUE} the function stops before any write.
-\item A row with NA in a \code{match_cols} column never matches a stored row: it is inserted as a new row, with a warning.
-With \code{delete_missing = TRUE} the function stops before any write.
+\item A row with NA in a \code{match_cols} column (in a list column: a NULL or empty element) never matches a stored row:
+it is inserted as a new row, with a warning. With \code{delete_missing = TRUE} the function stops before any write.
 \item A temporary table is created and used to perform the UPSERT. POSIXct columns are sent with microsecond
 precision, list columns for array columns as quoted array literals (NA elements become NULL), and column names
 are quoted.

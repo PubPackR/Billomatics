@@ -113,6 +113,30 @@ test_that("postgres_upsert_data casts timestamps back in the delete_missing join
   expect_equal(db$recorded$tables[[2]]$ts, "2024-01-01 10:00:00.238000+00")
 })
 
+test_that("postgres_upsert_data matches on a list column for an array column", {
+  db <- fake_upsert(c("id", "tags", "v"), array_cols = "tags")
+  data <- data.frame(v = 1:2)
+  data$tags <- list(c("a", NA), "c")
+
+  db$upsert(DBI::ANSI(), "raw", "t", data, match_cols = "tags", delete_missing = TRUE)
+
+  expect_length(db$recorded$sql, 2)
+  expect_match(db$recorded$sql[1], "ON CONFLICT (\"tags\")", fixed = TRUE)
+  expect_match(db$recorded$sql[2], "t.\"tags\" = temp.\"tags\"::text[]", fixed = TRUE)
+})
+
+test_that("postgres_upsert_data counts a NULL or empty array key as NA", {
+  db <- fake_upsert(c("id", "tags", "v"), array_cols = "tags")
+  data <- data.frame(v = 1:3)
+  data$tags <- list("a", NULL, character())
+
+  expect_error(
+    db$upsert(DBI::ANSI(), "raw", "t", data, match_cols = "tags", delete_missing = TRUE),
+    "2 row\\(s\\) have NA in the match_cols \\(tags\\)"
+  )
+  expect_length(db$recorded$tables, 0)
+})
+
 test_that("postgres_upsert_data writes list columns for array columns as quoted literals", {
   db <- fake_upsert(c("id", "k", "tags"), array_cols = "tags")
   data <- data.frame(k = "x")

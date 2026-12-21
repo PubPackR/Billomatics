@@ -10,6 +10,15 @@ test_that("generate_password has one character of each set at every length", {
   expect_error(generate_password(3), "at least 4")
 })
 
+test_that("generate_password works for passwords longer than 256 characters", {
+  expect_equal(nchar(generate_password(300)), 300)
+
+  # The shuffle draws indices up to the password length, beyond one byte's 256 values
+  indices <- secure_random_index(300, 1000)
+  expect_true(all(indices >= 1 & indices <= 300))
+  expect_true(any(indices > 256))
+})
+
 test_that("generate_password does not repeat after set.seed()", {
   set.seed(1)
   first <- generate_password()
