@@ -11,8 +11,7 @@
 #
 # error-on "warning": a failing test, an R CMD check ERROR or a WARNING fails
 # the run. NOTEs are reported but do not fail it: the run on Ubuntu still
-# reports 2 (tidyverse in Imports is never imported; global variables and
-# partial argument matches in the code).
+# reports 1, the global variables in the code (column names in dplyr verbs).
 #
 # No --as-cran: Billomatics is not a CRAN package. The flag adds the CRAN
 # incoming check, which is about a submission to CRAN.
