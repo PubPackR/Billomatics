@@ -34,7 +34,7 @@ get_crm_positions <- function(headers, df) {
     person_id <- df$attachable_id[p]
 
     # Build URL
-    url <- paste0("https://api.centralstationcrm.net/api/people/", person_id, "/positions")
+    url <- paste0("https://api.centralstationcrm.net/api/people/", crm_id(person_id), "/positions")
 
     # Make GET request
     response <- httr::GET(url, httr::add_headers(headers))
@@ -147,7 +147,8 @@ update_crm_position <- function(headers, df) {
 
     # Execute PUT request
     response <- crm_PUT(
-      paste0("https://api.centralstationcrm.net/api/people/", df$attachable_id[p], "/positions/", df$position_id[p]),
+      paste0("https://api.centralstationcrm.net/api/people/", crm_id(df$attachable_id[p]),
+             "/positions/", crm_id(df$position_id[p])),
       headers,
       body_string,
       "json"
@@ -225,7 +226,7 @@ create_crm_position <- function(headers, df) {
 
     # Create position using POST /api/people/{id}/positions
     response <- crm_POST(
-      paste0("https://api.centralstationcrm.net/api/people/", df$attachable_id[p], "/positions"),
+      paste0("https://api.centralstationcrm.net/api/people/", crm_id(df$attachable_id[p]), "/positions"),
       headers,
       body_string,
       "json"

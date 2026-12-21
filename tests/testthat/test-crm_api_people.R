@@ -48,3 +48,20 @@ test_that("get_central_station_contacts() retries a page the CRM rate limits wit
   mockery::expect_called(get_mock, 3)
   expect_equal(result$id, 1L)
 })
+
+test_that("get_responsible_person() does not hand O-tag persons to an employee without Tierpool", {
+  persons <- tibble::tibble(
+    id = c(1, 2),
+    created_at = "2026-12-01 10:00:00",
+    tags = list(data.frame(name = "O Region Sued"), data.frame(name = "U Pool A"))
+  )
+  employees <- data.frame(Vertriebler = c("Anna", "Ben"), Tierpool = c("U Pool A", NA))
+  o_tag_responsible <- data.frame("O Region Sued", "Team Sued")
+  names(o_tag_responsible) <- c("O-Tags", "zust\u00e4ndig_group")
+
+  result <- get_responsible_person(persons, employees, o_tag_responsible)
+
+  expect_equal(result$responsible[result$id == 1], "Team Sued")
+  expect_equal(result$responsible[result$id == 2], "Anna")
+  expect_equal(nrow(result), 2L)
+})

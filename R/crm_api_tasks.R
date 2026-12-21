@@ -102,7 +102,7 @@ mark_crm_task_finished <- function(headers, df) {
     task_id <- df$task_id[i]
 
     # Build URL
-    url <- paste0("https://api.centralstationcrm.net/api/tasks/", task_id)
+    url <- paste0("https://api.centralstationcrm.net/api/tasks/", crm_id(task_id))
 
     # Execute PUT request; gives the task's result row
     task_result <- tryCatch({

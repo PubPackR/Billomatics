@@ -35,7 +35,8 @@ NOT PROTECTED (no attachable_id available — caller must filter upstream):
 \itemize{
 \item mark_crm_task_finished (operates on task_id)
 \item move_crm_protocols, delete_crm_protocols (operate on protocol_id;
-also affected by a CRM vendor bug — see crm_api_protocols.R)
+also affected by a CRM vendor bug — see crm_api_protocols.R).
+move_crm_protocols stops when its target_person_id is protected.
 }
 
 OUT OF SCOPE (different ID space — companies, not people):

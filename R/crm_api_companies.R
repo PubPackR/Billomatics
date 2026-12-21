@@ -54,7 +54,7 @@ get_central_station_companies <- function(api_key, company_id = NULL, positions 
       }
     }
 
-    url <- paste0("https://api.centralstationcrm.net/api/companies/", company_id, includes_string)
+    url <- paste0("https://api.centralstationcrm.net/api/companies/", crm_id(company_id), includes_string)
     response <- httr::GET(url, httr::add_headers(headers))
     data <- jsonlite::fromJSON(httr::content(response, "text"))
 
@@ -313,7 +313,7 @@ update_crm_company <- function(headers, df) {
 
     # Execute PUT request
     response <- crm_PUT(
-      paste0("https://api.centralstationcrm.net/api/companies/", df$attachable_id[p]),
+      paste0("https://api.centralstationcrm.net/api/companies/", crm_id(df$attachable_id[p])),
       headers,
       body_string,
       "json"

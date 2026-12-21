@@ -20,3 +20,36 @@ test_that("get_crm_contact_details() labels contact_type from the loop, not from
   expect_equal(unique(result$attachable_type), "people")
   expect_equal(unique(result$attachable_id), 123456)
 })
+
+test_that("add_contact_details() escapes the values and keeps attachable_id a JSON string", {
+  sent <- new.env()
+  sent$urls <- character()
+  sent$bodies <- character()
+  post_mock <- function(url, headers, body, encode) {
+    sent$urls <- c(sent$urls, url)
+    sent$bodies <- c(sent$bodies, body)
+    structure(list(), class = "response")
+  }
+  mockery::stub(add_contact_details, "crm_POST", post_mock)
+  mockery::stub(add_contact_details, "httr::status_code", 201)
+
+  add_contact_details(
+    headers = c("X-apikey" = "dummy"),
+    df = data.frame(
+      attachable_id = 44000000,
+      attachable_type = "people",
+      field_name = 'info"@example.com',
+      atype = "office",
+      contact_detail_type = "email",
+      field_type = "contact_details",
+      action = "add"
+    )
+  )
+
+  body <- jsonlite::fromJSON(sent$bodies[1])
+  expect_named(body, "email")
+  expect_equal(body$email$name, 'info"@example.com')
+  expect_identical(body$email$attachable_id, "44000000")
+  expect_equal(body$email$attachable_type, "Person")
+  expect_equal(sent$urls[1], "https://api.centralstationcrm.net/api/people/44000000/contact_details")
+})

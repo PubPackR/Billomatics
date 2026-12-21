@@ -7,7 +7,8 @@
 crm_GET(url, headers, query = NULL)
 }
 \arguments{
-\item{url}{API-Endpunkt URL}
+\item{url}{API-Endpunkt URL. A query string in it, such as
+"?includes=custom_fields", is sent as it is when query is NULL.}
 
 \item{headers}{Request-Headers}
 

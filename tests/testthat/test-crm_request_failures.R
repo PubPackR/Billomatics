@@ -54,3 +54,13 @@ test_that("mark_crm_task_finished() records a success, an HTTP error and a throw
     "Failed to mark 2 tasks as finished"
   ))
 })
+
+test_that("move_crm_protocols() stops before any request when the target is protected, NA or not one ID", {
+  request <- mockery::mock(204L)
+  mockery::stub(move_crm_protocols, "crm_PUT2", request)
+
+  expect_error(move_crm_protocols(crm_headers, 101, PROTECTED_CRM_LEAD_IDS[1]), "protected test lead")
+  expect_error(move_crm_protocols(crm_headers, 101, NA), "one positive CRM person ID")
+  expect_error(move_crm_protocols(crm_headers, 101, c(123456, 654321)), "one positive CRM person ID")
+  mockery::expect_called(request, 0)
+})

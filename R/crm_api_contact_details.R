@@ -57,22 +57,22 @@ add_contact_details <- function(headers, df) {
 
   # iterate over every row in imported data frame
   for (p in seq_len(nrow(df))) {
-    # generate body string with contact detail data
-    body_string <- paste0(
-      '{
-        "', df$contact_detail_type[p], '": {
-          "attachable_type": "', df$attachable_type_string[p], '",
-          "attachable_id": "', df$attachable_id[p], '",
-          "atype": "', df$atype[p], '",
-          "name": "', df$field_name[p], '",
-          "api_input": true
-          }
-        }'
+    # generate body string with contact detail data; toJSON escapes the values.
+    # attachable_id stays a JSON string, as in the body paste0 built
+    contact_detail <- list(
+      attachable_type = df$attachable_type_string[p],
+      attachable_id = crm_id(df$attachable_id[p]),
+      atype = as.character(df$atype[p]),
+      name = as.character(df$field_name[p]),
+      api_input = TRUE
     )
+    body <- list()
+    body[[as.character(df$contact_detail_type[p])]] <- contact_detail
+    body_string <- as.character(jsonlite::toJSON(body, auto_unbox = TRUE))
 
     # execute post request with predefined header and body
     response <- crm_POST(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[p], "/", df$attachable_id[p],
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[p], "/", crm_id(df$attachable_id[p]),
              "/contact_details"),
       headers,
       body_string,
@@ -178,7 +178,7 @@ get_crm_contact_details <- function(headers, df) {
     url <- paste0(
       "https://api.centralstationcrm.net/api/",
       attachable_type, "/",
-      attachable_id,
+      crm_id(attachable_id),
       "/contact_details?order=id-asc&perpage=250&page=1"
     )
 

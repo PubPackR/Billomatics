@@ -19,7 +19,13 @@ crm_request <- function(method, url, headers, body = NULL,
 
   repeat {
     response <- switch(method,
-      "GET" = httr::GET(url, httr::add_headers(headers), query = query),
+      # httr replaces the query string already in url with the query argument,
+      # so query = NULL would drop e.g. "?includes=custom_fields"
+      "GET" = if (is.null(query)) {
+        httr::GET(url, httr::add_headers(headers))
+      } else {
+        httr::GET(url, httr::add_headers(headers), query = query)
+      },
       "POST" = httr::POST(url, httr::add_headers(headers), body = body, encode = encode),
       "PUT" = httr::PUT(url, httr::add_headers(headers), body = body, encode = encode),
       "DELETE" = httr::DELETE(url, httr::add_headers(headers), encode = encode),
@@ -89,7 +95,8 @@ crm_DELETE <- function(url, headers, encode = "raw") {
 
 #' CRM GET Request with Rate Limit Retry
 #'
-#' @param url API-Endpunkt URL
+#' @param url API-Endpunkt URL. A query string in it, such as
+#'   "?includes=custom_fields", is sent as it is when query is NULL.
 #' @param headers Request-Headers
 #' @param query Named list of query parameters (optional)
 #' @return httr response

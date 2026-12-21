@@ -34,7 +34,7 @@ get_central_station_contacts <- function(api_key, pages = "all", person_id = NUL
 
   # if person_id is provided, load single contact
   if (!is.null(person_id)) {
-    url <- paste0("https://api.centralstationcrm.net/api/people/", person_id)
+    url <- paste0("https://api.centralstationcrm.net/api/people/", crm_id(person_id))
     response <- crm_GET(url, headers, query = list(includes = includes, methods = methods))
     data <- jsonlite::fromJSON(httr::content(response, "text"))
 
@@ -141,12 +141,13 @@ get_responsible_person <- function(persons, employees, o_tag_responsible) {
     mutate(u_tag = ifelse(grepl("^U", tags_name), tags_name, NA)) %>%
     mutate(o_tag = ifelse(grepl("^O", tags_name), tags_name, NA)) %>%
 
-    left_join(employees, by = c("u_tag" = "Tierpool")) %>%
+    # na_matches = "never": a row without U tag must not pick up an employee without Tierpool
+    left_join(employees, by = c("u_tag" = "Tierpool"), na_matches = "never") %>%
     filter(!(!is.na(u_tag) & is.na(Vertriebler))) %>%
     mutate(u_tag = Vertriebler) %>%
     select(-Vertriebler) %>%
 
-    left_join(o_tag_responsible, by = c("o_tag" = "O-Tags")) %>%
+    left_join(o_tag_responsible, by = c("o_tag" = "O-Tags"), na_matches = "never") %>%
     # The column is "zuständig_group"; R code may only hold the umlaut as an escape
     filter(!(!is.na(o_tag) & is.na(.data[["zust\u00e4ndig_group"]]))) %>%
     mutate(o_tag = .data[["zust\u00e4ndig_group"]]) %>%
@@ -236,7 +237,7 @@ update_crm_person <- function(headers, df) {
 
     # Execute PUT request
     response <- crm_PUT(
-      paste0("https://api.centralstationcrm.net/api/people/", df$attachable_id[p]),
+      paste0("https://api.centralstationcrm.net/api/people/", crm_id(df$attachable_id[p])),
       headers,
       body_string,
       "json"
@@ -360,7 +361,7 @@ delete_crm_person <- function(headers, df) {
   for (p in seq_len(nrow(df))) {
     # Execute DELETE request
     response <- crm_DELETE(
-      paste0("https://api.centralstationcrm.net/api/people/", df$attachable_id[p]),
+      paste0("https://api.centralstationcrm.net/api/people/", crm_id(df$attachable_id[p])),
       headers
     )
 
