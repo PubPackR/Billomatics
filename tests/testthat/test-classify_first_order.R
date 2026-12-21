@@ -166,3 +166,38 @@ test_that("classify_first_order: standard and edge cases", {
   result15 <- classify_first_order(df15)
   expect_true(result15$is_first_order)
 })
+
+# One value per confirmation, so two row orders of the same data can be compared
+first_order_by_confirmation <- function(df) {
+  out <- classify_first_order(df) %>%
+    dplyr::distinct(confirmation_number, is_first_order)
+  stats::setNames(out$is_first_order, out$confirmation_number)
+}
+
+test_that("classify_first_order compares with the latest service_end of a confirmation, whatever the row order", {
+  # Contract A has two positions: one ends after 3 months, the other runs until 2022-06-30.
+  # B is ordered 20 months after A's latest end: a follow-up, not a first order
+  rows <- tibble::tibble(
+    client_id = 1,
+    confirmation_number = c("A", "A", "B"),
+    order_date = as.Date(c("2020-01-01", "2020-01-01", "2024-03-01")),
+    service_start = as.Date(c("2020-01-10", "2020-01-10", "2024-03-10")),
+    service_end = as.Date(c("2020-03-31", "2022-06-30", "2024-12-31"))
+  )
+
+  expect_equal(first_order_by_confirmation(rows)[c("A", "B")], c(A = TRUE, B = FALSE))
+  expect_equal(first_order_by_confirmation(rows[c(2, 1, 3), ])[c("A", "B")], c(A = TRUE, B = FALSE))
+})
+
+test_that("classify_first_order takes contracts of the same day in confirmation_number order", {
+  rows <- tibble::tibble(
+    client_id = 2,
+    confirmation_number = c("E", "D"),
+    order_date = as.Date("2022-01-01"),
+    service_start = as.Date("2022-01-10"),
+    service_end = as.Date("2022-12-31")
+  )
+
+  expect_equal(first_order_by_confirmation(rows)[c("D", "E")], c(D = TRUE, E = FALSE))
+  expect_equal(first_order_by_confirmation(rows[2:1, ])[c("D", "E")], c(D = TRUE, E = FALSE))
+})

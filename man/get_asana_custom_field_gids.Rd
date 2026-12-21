@@ -14,7 +14,7 @@ get_asana_custom_field_gids(project_id, api_token, logger)
 \item{logger}{The logger object}
 }
 \value{
-A list of custom field GIDs
+A list of custom field GIDs. Stops when Asana answers with an error.
 }
 \description{
 Gets the gids of all custom fields for a project

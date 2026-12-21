@@ -18,9 +18,10 @@ Das Ergebnis von \code{dplyr::collect(tbl)}, typischerweise ein Data Frame.
 Executes a \code{dbplyr} query and logs the names of all involved database tables.
 }
 \details{
-Die Funktion ermittelt Tabellen-Namen aus \code{tbl$lazy_query} über eine rekursive Suche.
-Diese Namen werden in eine Protokolltabelle geschrieben.
-Bei Fehlern wird dies ebenfalls protokolliert und der Fehler erneut geworfen.
+The function takes the table names from the whole query tree in \code{tbl$lazy_query}: the table of a plain
+query, both sides of a join or union, and the tables inside subqueries. It writes one log row per table.
+When the query fails, the tables are logged with \code{success = FALSE} and the error is raised again.
+When the logging itself fails, the function warns and still returns the result, or raises the query's own error.
 }
 \examples{
 \dontrun{

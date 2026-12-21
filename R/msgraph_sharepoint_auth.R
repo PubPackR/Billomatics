@@ -55,17 +55,22 @@ msgraph_sp_store_write <- function(path, key, store) {
   # Zeilenumbrueche im Chiffrat wuerden das einzeilige Wiedereinlesen zerstoeren
   cipher <- gsub("[\r\n]", "", cipher)
 
-  tmp <- paste0(path, ".tmp")
+  # A temp name of its own per write, so two processes writing at once do not share one file
+  tmp <- tempfile(pattern = paste0(basename(path), "_"), tmpdir = dirname(path), fileext = ".tmp")
   writeLines(cipher, tmp)
 
   if (file.exists(path)) {
     file.copy(path, paste0(path, ".bak"), overwrite = TRUE)
-    # file.rename() scheitert unter Windows, wenn das Ziel existiert
-    unlink(path)
   }
-  if (!file.rename(tmp, path)) {
+  # rename() replaces the store in one step; the copy is the fallback where it cannot.
+  # The current store is never deleted first, and on failure the new one stays in tmp.
+  replaced <- file.rename(tmp, path)
+  if (!replaced && file.copy(tmp, path, overwrite = TRUE)) {
+    replaced <- TRUE
     unlink(tmp)
-    stop("Token-Store konnte nicht ersetzt werden: ", path, call. = FALSE)
+  }
+  if (!replaced) {
+    stop("The token store could not be replaced: ", path, ". The new token store is kept in ", tmp, call. = FALSE)
   }
   invisible(path)
 }
@@ -162,9 +167,14 @@ msgraph_sp_provider_build <- function(auth, scopes, refresh_buffer_seconds,
       !identical(credentials$refresh_token, store$refresh_token)
     if (rotated) {
       store$refresh_token <- credentials$refresh_token
-      store$last_refreshed_at <- format(now, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-      msgraph_sp_store_write(auth$store_path, auth$store_key, store)
+    } else {
+      # Without a new token only the timestamp changes: read the store again, so a token another
+      # process wrote in the meantime is kept
+      store <- msgraph_sp_store_read(auth$store_path, auth$store_key)
     }
+    # Every successful refresh is activity, rotated or not; the inactivity warning reads this
+    store$last_refreshed_at <- format(now, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+    msgraph_sp_store_write(auth$store_path, auth$store_key, store)
 
     cache$token <- credentials$access_token
     cache$exp <- now + as.numeric(credentials$expires_in)

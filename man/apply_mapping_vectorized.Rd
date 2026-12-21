@@ -15,39 +15,34 @@ apply_mapping_vectorized(produkt_names, mapping_table, column_name)
 }
 \value{
 Character vector of matched categories (original names if no match)
-
-#' @details
+}
+\description{
+Efficiently matches product names to categories by iterating through patterns
+once and applying matches vectorially. Respects pattern priority (first match wins).
+}
+\details{
 \subsection{How "First Match Wins" Works:}{
 
-The function uses a trick to track which items have been matched:
-\itemize{
-\item \code{result} starts identical to \code{produkt_names}
-\item After a match: \code{result[i]} becomes the category (e.g., "SF_EMPLOYBRAND")
-\item The condition \code{result == produkt_names} becomes FALSE for matched items
-\item This prevents re-matching in subsequent iterations
-}
+\code{matched} records which names a pattern has already matched. A later pattern only
+considers the names not matched yet. (Comparing \code{result} with \code{produkt_names} instead
+would treat a name that equals its category as unmatched, and a later pattern could
+overwrite it.)
 
 Example with produkt_names = c("Employer Branding", "Bewerber"):
 
 \strong{Iteration 1} (Pattern "Employer Branding" → "SF_EMPLOYBRAND"):
 \itemize{
-\item unmatched_mask = c(TRUE, TRUE) (both still original)
 \item matches = c(TRUE, FALSE) (only first matches pattern)
-\item result = c("SF_EMPLOYBRAND", "Bewerber") (first updated!)
+\item result = c("SF_EMPLOYBRAND", "Bewerber"), matched = c(TRUE, FALSE)
 }
 
 \strong{Iteration 2} (Pattern "Bewerber" → "SF_BEWERBBOOST"):
 \itemize{
-\item unmatched_mask = c(FALSE, TRUE) (first already changed!)
-\item matches = c(FALSE, TRUE) (only second matches)
+\item matches = c(FALSE, TRUE) (the first is already matched)
 \item result = c("SF_EMPLOYBRAND", "SF_BEWERBBOOST")
 }
 
 This vectorized approach is faster than nested loops while maintaining
 the correct pattern priority from the CSV.
 }
-}
-\description{
-Efficiently matches product names to categories by iterating through patterns
-once and applying matches vectorially. Respects pattern priority (first match wins).
 }

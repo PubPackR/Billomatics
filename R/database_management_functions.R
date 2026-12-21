@@ -55,39 +55,49 @@ postgres_rename_table <- function(con, schema, old_name, new_name) {
     schema_new <- schema_old
   }
 
-  # Ensure the old table exists
-  exists_query <- sprintf("SELECT to_regclass('%s.%s');", schema_old, old_name)
-  exists_result <- DBI::dbGetQuery(con, exists_query)
+  quote_table <- function(schema, table) {
+    as.character(DBI::dbQuoteIdentifier(con, DBI::Id(schema = schema, table = table)))
+  }
+  # to_regclass() returns NULL in SQL, which arrives in R as NA, for a table that does not exist
+  table_exists <- function(schema, table) {
+    table_literal <- DBI::dbQuoteString(con, quote_table(schema, table))
+    regclass <- DBI::dbGetQuery(con, paste0("SELECT to_regclass(", table_literal, ")"))
+    !is.na(regclass[[1]])
+  }
 
-  if (is.null(exists_result[[1]])) {
+  # Ensure the old table exists
+  if (!table_exists(schema_old, old_name)) {
     stop(sprintf("Error: Table '%s.%s' does not exist.", schema_old, old_name))
   }
 
   # Ensure the new table name doesn't already exist
-  exists_new_query <- sprintf("SELECT to_regclass('%s.%s');", schema_new, new_name)
-  exists_new_result <- DBI::dbGetQuery(con, exists_new_query)
-
-  if (!is.null(exists_new_result[[1]])) {
+  if (table_exists(schema_new, new_name)) {
     stop(sprintf("Error: Table '%s.%s' already exists.", schema_new, new_name))
   }
 
   # Perform rename or move+rename if schemas differ
   tryCatch({
+    quoted_new_name <- as.character(DBI::dbQuoteIdentifier(con, new_name))
     if (schema_old == schema_new) {
       # Just rename within same schema
-      query <- sprintf("ALTER TABLE %s.%s RENAME TO %s;", schema_old, old_name, new_name)
+      queries <- paste0("ALTER TABLE ", quote_table(schema_old, old_name), " RENAME TO ", quoted_new_name)
     } else {
       # Rename and move across schemas
       temp_rename <- paste0("temp_", as.integer(Sys.time()))
+      quoted_temp <- DBI::dbQuoteIdentifier(con, temp_rename)
+      quoted_schema_new <- DBI::dbQuoteIdentifier(con, schema_new)
       queries <- c(
-        sprintf("ALTER TABLE %s.%s RENAME TO %s;", schema_old, old_name, temp_rename),
-        sprintf("ALTER TABLE %s.%s SET SCHEMA %s;", schema_old, temp_rename, schema_new),
-        sprintf("ALTER TABLE %s.%s RENAME TO %s;", schema_new, temp_rename, new_name)
+        paste0("ALTER TABLE ", quote_table(schema_old, old_name), " RENAME TO ", quoted_temp),
+        paste0("ALTER TABLE ", quote_table(schema_old, temp_rename), " SET SCHEMA ", quoted_schema_new),
+        paste0("ALTER TABLE ", quote_table(schema_new, temp_rename), " RENAME TO ", quoted_new_name)
       )
-      query <- paste(queries, collapse = " ")
     }
 
-    DBI::dbExecute(con, query)
+    # One statement per call, as RPostgres prepares each call; in one transaction, so a failed step
+    # leaves the table where it was. A pool lends one of its connections for it
+    conn <- if (inherits(con, "Pool")) pool::poolCheckout(con) else con
+    if (inherits(con, "Pool")) on.exit(pool::poolReturn(conn), add = TRUE)
+    DBI::dbWithTransaction(conn, for (query in queries) DBI::dbExecute(conn, query))
     message(sprintf("\u2705 Table '%s.%s' renamed to '%s.%s'", schema_old, old_name, schema_new, new_name))
     return(TRUE)
   }, error = function(e) {

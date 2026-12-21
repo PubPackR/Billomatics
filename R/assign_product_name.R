@@ -22,25 +22,22 @@ get_patterns_for_column <- function(mapping_table, column_name) {
 #' @param column_name Name of the column containing category values to return
 #' @return Character vector of matched categories (original names if no match)
 #'
-#' #' @details
+#' @details
 #' ## How "First Match Wins" Works:
 #'
-#' The function uses a trick to track which items have been matched:
-#' - `result` starts identical to `produkt_names`
-#' - After a match: `result[i]` becomes the category (e.g., "SF_EMPLOYBRAND")
-#' - The condition `result == produkt_names` becomes FALSE for matched items
-#' - This prevents re-matching in subsequent iterations
+#' `matched` records which names a pattern has already matched. A later pattern only
+#' considers the names not matched yet. (Comparing `result` with `produkt_names` instead
+#' would treat a name that equals its category as unmatched, and a later pattern could
+#' overwrite it.)
 #'
 #' Example with produkt_names = c("Employer Branding", "Bewerber"):
 #'
 #' **Iteration 1** (Pattern "Employer Branding" → "SF_EMPLOYBRAND"):
-#' - unmatched_mask = c(TRUE, TRUE) (both still original)
 #' - matches = c(TRUE, FALSE) (only first matches pattern)
-#' - result = c("SF_EMPLOYBRAND", "Bewerber") (first updated!)
+#' - result = c("SF_EMPLOYBRAND", "Bewerber"), matched = c(TRUE, FALSE)
 #'
 #' **Iteration 2** (Pattern "Bewerber" → "SF_BEWERBBOOST"):
-#' - unmatched_mask = c(FALSE, TRUE) (first already changed!)
-#' - matches = c(FALSE, TRUE) (only second matches)
+#' - matches = c(FALSE, TRUE) (the first is already matched)
 #' - result = c("SF_EMPLOYBRAND", "SF_BEWERBBOOST")
 #'
 #' This vectorized approach is faster than nested loops while maintaining
@@ -48,6 +45,7 @@ get_patterns_for_column <- function(mapping_table, column_name) {
 #' @export
 apply_mapping_vectorized <- function(produkt_names, mapping_table, column_name) {
   result <- produkt_names # Start with original names as default
+  matched <- rep(FALSE, length(produkt_names))
 
   # Process patterns in order (first match wins, so we only update unmatched rows)
   for (i in seq_len(nrow(mapping_table))) {
@@ -56,11 +54,11 @@ apply_mapping_vectorized <- function(produkt_names, mapping_table, column_name) 
 
     if (!is.na(pattern)) {
       # Find rows that: (1) have a product name, (2) haven't been matched yet, (3) match this pattern
-      unmatched_mask <- !is.na(produkt_names) & (result == produkt_names)
-      matches <- unmatched_mask & stringr::str_detect(produkt_names, pattern)
+      matches <- !is.na(produkt_names) & !matched & stringr::str_detect(produkt_names, pattern)
 
       # Update only the newly matched rows
       result[matches] <- category
+      matched <- matched | matches
     }
   }
 

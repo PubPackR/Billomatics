@@ -16,7 +16,7 @@ get_central_station_single_tags(api_key, tag_to_export, pages = 1000)
 }
 \value{
 the tibble which contains all person_ids with the defined tag, the dates when it was created and updated and
-the method and account who assigned it
+the method and account who assigned it. A tibble with no rows and only people_id when no person has the tag.
 }
 \description{
 this function calls the crm api and downloads the all person_ids with one defined tag and the time it was set.

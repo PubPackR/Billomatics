@@ -38,7 +38,8 @@ PROTECTED_CRM_LEAD_IDS <- c(44595807L)
 #' NOT PROTECTED (no attachable_id available — caller must filter upstream):
 #'   - mark_crm_task_finished (operates on task_id)
 #'   - move_crm_protocols, delete_crm_protocols (operate on protocol_id;
-#'     also affected by a CRM vendor bug — see crm_api_protocols.R)
+#'     also affected by a CRM vendor bug — see crm_api_protocols.R).
+#'     move_crm_protocols stops when its target_person_id is protected.
 #'
 #' OUT OF SCOPE (different ID space — companies, not people):
 #'   - create_crm_company, update_crm_company
@@ -198,6 +199,25 @@ validate_atype <- function(df) {
   }
 }
 
+#' Format a CRM ID for a URL or a request body
+#'
+#' paste0() prints a double such as 44000000 as "4.4e+07", and the CRM answers
+#' such a URL with a 404. This prints every ID in full.
+#'
+#' @param id numeric, integer64 or character ID (or a vector of them)
+#' @return character vector of the IDs
+#' @keywords internal
+crm_id <- function(id) {
+  # ---- start ---- #
+  if (inherits(id, "integer64")) {
+    return(as.character(id))
+  }
+  if (is.numeric(id)) {
+    return(format(id, scientific = FALSE, trim = TRUE, digits = 15))
+  }
+  as.character(id)
+}
+
 #' Build CRM API URL for DELETE operations
 #' @param attachable_type "people" or "companies"
 #' @param attachable_id ID of the person/company
@@ -208,9 +228,9 @@ build_crm_delete_url <- function(attachable_type, attachable_id, resource_type, 
   paste0(
     "https://api.centralstationcrm.net/api/",
     attachable_type, "/",
-    attachable_id, "/",
+    crm_id(attachable_id), "/",
     resource_type, "/",
-    resource_id
+    crm_id(resource_id)
   )
 }
 

@@ -9,7 +9,8 @@ get_expanded_AB_AN_from_CRM(
   offers_billomat,
   attachments,
   simplified_protocols,
-  companies
+  companies,
+  latest_rev_per_mensem
 )
 }
 \arguments{
@@ -22,6 +23,9 @@ get_expanded_AB_AN_from_CRM(
 \item{simplified_protocols}{protocols file (simplified) from crm main_data_files}
 
 \item{companies}{companies file from crm main_data_files (prepared with prepare_companies_crm())}
+
+\item{latest_rev_per_mensem}{rev_per_mensem with confirmation_number, StartDate, EndDate and Auftragsdatum; gives
+each confirmation its start and end date and order date}
 }
 \value{
 df with all offers and ABs from the CRM Feed

@@ -12,7 +12,7 @@ get_all_asana_tags(workspace_id, asana_key)
 \item{asana_key}{Asana key (bearer) for the asana board}
 }
 \value{
-All tags in the asana board
+All tags in the asana board. Stops when Asana answers a page with an error.
 }
 \description{
 Gets all tags from the Asana board

@@ -118,6 +118,7 @@ postgres_connect <- function(postgres_keys = NULL,
   } else { # Interaktiver Modus
 
     message("\u2139\ufe0f Interaktiver Modus erkannt \u2013 verbinde mit lokaler PostgreSQL-Datenbank")
+    con_created_here <- is.null(con)
     if (is.null(con)) { # Wenn keine Connection übergeben wird, dann erstelle eine neue
       if (is.null(local_pw)) { # Wenn kein Passwort übergeben wird, dann frage es ab
         # Only the local database's password: since 0.0.0.9179 nothing else
@@ -144,6 +145,15 @@ postgres_connect <- function(postgres_keys = NULL,
     if (is.null(needed_tables)) {
       message("Keine Tabellen angegeben. Es werden keine Daten geladen.")
       return(con)
+    }
+
+    # The sync drops and recreates tables in the connection it gets, so it must be the local database
+    connected_database <- DBI::dbGetQuery(con, "SELECT current_database() AS db")$db
+    if (!identical(connected_database, local_dbname)) {
+      stop(sprintf(paste0(
+        "postgres_connect() would sync tables into the database '%s', but local_dbname is '%s'. ",
+        "Pass a connection to the local database, or none, and set local_dbname to its name."
+      ), connected_database, local_dbname), call. = FALSE)
     }
 
     # Bei update_local_tables = TRUE: SSH-Verbindung für intelligente Prüfung aufbauen
@@ -175,9 +185,11 @@ postgres_connect <- function(postgres_keys = NULL,
     if (length(tables_to_pull) > 0) {
       first_table <- TRUE
       results <- ""  # Initialisiere results für den ersten Durchlauf
-      # Tabellen die in needed_tables stehen aber nicht gezogen werden, sind lokal aktuell
-      # → gelten als "available" für FK-Constraints
-      available_tables <- setdiff(needed_tables, tables_to_pull)
+      # Tables of needed_tables that are not pulled count as loaded for foreign keys only when
+      # update_local_tables checked that they are up to date. Otherwise a stale local parent would get
+      # a foreign key from a child whose rows it lacks, and the child's insert would fail.
+      available_tables <- if (update_local_tables) setdiff(needed_tables, tables_to_pull) else character()
+      failed_tables <- character()
 
       # Verwende bestehende SSH-Session falls verfügbar
       if (!is.null(ssh_session_for_check)) {
@@ -208,20 +220,31 @@ postgres_connect <- function(postgres_keys = NULL,
         if (verbose) {
           message("\u2b07\ufe0f Ziehe Tabelle aus Produktion: ", table_name)
         }
-        results <- postgres_pull_production_tables(
-          table = table_name,  # einzeln übergeben
-          local_con = con,
-          ssh_key_path = ssh_key_path,
-          load_in_memory = load_in_memory,
-          load_functions_to_db = first_table, # Load Functions only in first run
-          preset_ssh_key = results,
-          available_tables = available_tables,
-          chunk_size = chunk_size,
-          verbose = verbose
+        pulled <- tryCatch(
+          postgres_pull_production_tables(
+            table = table_name,  # einzeln übergeben
+            local_con = con,
+            ssh_key_path = ssh_key_path,
+            load_in_memory = load_in_memory,
+            load_functions_to_db = first_table, # Load Functions only in first run
+            preset_ssh_key = results,
+            available_tables = available_tables,
+            chunk_size = chunk_size,
+            verbose = verbose
+          ),
+          billomatics_table_download_failed = function(e) e
         )
-
-        available_tables <- c(available_tables, table_name)  # Füge die Tabelle der Liste hinzu
         first_table <- FALSE  # Nach dem ersten Durchlauf nicht mehr TRUE setzen
+
+        # A table that fails to download is collected and named at the end, after the views are restored;
+        # the passphrase is kept for the next table
+        if (inherits(pulled, "billomatics_table_download_failed")) {
+          failed_tables <- c(failed_tables, table_name)
+          results <- pulled$passphrase
+          next
+        }
+        results <- pulled
+        available_tables <- c(available_tables, table_name)  # Füge die Tabelle der Liste hinzu
 
         # Wenn die gerade geladene Tabelle eine View war: frische Definition in saved_views aktualisieren
         if (nrow(saved_views) > 0 && table_name %in% paste0(saved_views$schemaname, ".", saved_views$viewname)) {
@@ -287,6 +310,15 @@ postgres_connect <- function(postgres_keys = NULL,
       message("\U0001f504 \u00dcberpr\u00fcfe Identity-Sequenzen f\u00fcr alle Tabellen...")
       postgres_restart_identities(con = con)
 
+      # A script must not go on with a missing or stale table
+      if (length(failed_tables) > 0) {
+        if (con_created_here) pool::poolClose(con)
+        stop(sprintf(
+          "%d table(s) could not be downloaded: %s. The other tables are loaded; the messages above give the cause.",
+          length(failed_tables), paste(failed_tables, collapse = ", ")
+        ), call. = FALSE)
+      }
+
     } else {
       message("\u2705 Alle Tabellen bereits lokal vorhanden. Kein Download n\u00f6tig.")
 
@@ -313,23 +345,6 @@ postgres_connect <- function(postgres_keys = NULL,
 
 ################################################################################-
 # ----- Internal Functions -----
-
-#' Recursively Search for Table Names in a Nested List
-#'
-#' Searches a nested list, such as a `lazy_query`, for `table_names` elements at any depth.
-#'
-#' @param x A list or a nested object from `lazy_query`.
-#' @return A list of every `table_names` element found, outer ones first; an empty list when
-#'   there is none.
-#'
-#' @keywords internal
-recursive_search <- function(x) {
-  if (!is.list(x)) {
-    return(list())
-  }
-  found <- if (!is.null(x[["table_names"]])) list(x[["table_names"]]) else list()
-  c(found, do.call(c, lapply(unname(x), recursive_search)))
-}
 
 #' Connect to PostgreSQL with Retry on Password Failure
 #'
@@ -515,6 +530,8 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
 #'
 #' @return The SSH key passphrase (`ssh_session[[2]]`), so the next call can reuse it. The remote psql calls
 #'   connect through application-user's pg service; no production credential is fetched (see `remote_psql()`).
+#'   Stops with an error of class `billomatics_table_download_failed`, which carries `table` and `passphrase`,
+#'   when the table cannot be downloaded.
 #'
 #' @details
 #' This function automatically checks whether the requested object is a table or a view. If it's a view,
@@ -534,10 +551,7 @@ postgres_pull_production_tables <- function(table = NULL,
                                             chunk_size = 10000,
                                             verbose = FALSE) {
 
-  if (!interactive()) {
-    message("Die Funktion 'pull_production_tables' wird nur in interaktiven Sitzungen ausgef\u00fchrt.")
-    return(list(NULL, NULL)) # should never happen
-  }
+  # postgres_connect() decides the mode (interactive() or force_interactive) before it calls this function
 
   ssh_session <- connect_to_studyflix_ssh(ssh_key_path = ssh_key_path, preset_ssh_key = preset_ssh_key)
 
@@ -567,10 +581,11 @@ postgres_pull_production_tables <- function(table = NULL,
     tables_data <- load_postgres_table_via_ssh(table, ssh_session, ssh_key_path = ssh_key_path,
                                                preset_ssh_key = ssh_session[[2]],
                                                chunk_size = chunk_size, verbose = verbose)
-    ssh_session <- tables_data$ssh_session
     if (is.null(tables_data)) {
-      return(ssh_session[[2]])
+      rlang::abort(sprintf("Table %s could not be downloaded.", table),
+                   class = "billomatics_table_download_failed", table = table, passphrase = ssh_session[[2]])
     }
+    ssh_session <- tables_data$ssh_session
 
     # Ziel: lokale PostgreSQL
     # message("💾 Lade lokale PostgreSQL-Datenbank...")
@@ -757,11 +772,11 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     # Alle Chunks bekommen HEADER - wir filtern später beim Lesen
     # Befehl für SSH-psql mit LIMIT und OFFSET
     # Wichtig: ORDER BY Primary Key um sicherzustellen, dass LIMIT/OFFSET konsistent ist
-    # NULL wird als \N exportiert (PostgreSQL Standard für CSV NULL)
+    # NULL is exported as \N, so it differs from an empty string, which CSV writes as an empty field
     cmd <- remote_psql(sprintf(
       paste0(
         '-c \"\\\\copy (SELECT * FROM %s ORDER BY %s LIMIT %d OFFSET %d) ',
-        'TO STDOUT WITH (FORMAT CSV, HEADER true)\" 2>&1; echo \"EXIT_STATUS:$?\"'
+        'TO STDOUT WITH (FORMAT CSV, HEADER true, NULL \'\\\\N\')\" 2>&1; echo \"EXIT_STATUS:$?\"'
       ),
       table, order_column, adjusted_chunk_size, offset
     ))
@@ -782,24 +797,18 @@ load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_k
     }
 
     # Chunk einlesen - alle haben Header
-    # WICHTIG: PostgreSQL verwendet \N für NULL
+    # \N is NULL and an empty field is an empty string. A text value that is literally \N arrives
+    # quoted, but read.csv reads it as NA too.
     # "NA" ist ein String und sollte NICHT als NULL interpretiert werden!
     # WICHTIG: colClasses = "character" verhindert automatische Typ-Konvertierung
     # (z.B. führende Nullen bei Tel-Nummern würden sonst verloren gehen)
+    # check.names = FALSE keeps the column names as they are ("Order ID", "_airbyte_raw_id").
+    # blank.lines.skip = FALSE keeps a one-column table's empty strings, which are empty lines;
+    # psql's last newline is dropped, as read.csv would read it as one more empty line.
     chunk_df <- tryCatch({
-      raw_df <- utils::read.csv(text = data_part, stringsAsFactors = FALSE, header = TRUE,
-                                na.strings = c("\\N"), colClasses = "character")
-
-      # WICHTIG: read.csv konvertiert \N in character-Spalten zu "" statt NA
-      # Wir müssen leere Strings nachträglich zu NA konvertieren (aber nur für \N, nicht für echte "")
-      # Problem: Wir können nicht unterscheiden zwischen echtem "" und \N-konvertiertem ""
-      # Lösung: Alle "" in character-Spalten zu NA konvertieren (PostgreSQL speichert "" nicht als NULL)
-      for (col in names(raw_df)) {
-        if (is.character(raw_df[[col]])) {
-          raw_df[[col]][raw_df[[col]] == ""] <- NA_character_
-        }
-      }
-      raw_df
+      utils::read.csv(text = sub("\r?\n$", "", data_part), stringsAsFactors = FALSE, header = TRUE,
+                      na.strings = c("\\N"), colClasses = "character",
+                      check.names = FALSE, blank.lines.skip = FALSE)
     }, error = function(e) {
       message(sprintf("\u274c Fehler beim Parsen von Chunk %d: %s", chunk_num, e$message))
       return(NULL)
@@ -950,7 +959,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     col_name <- NULL
   }
 
-  sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0, ], schema = schema,
+  sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0, , drop = FALSE], schema = schema,
                                          table_name = table_name, id_col = col_name,
                                          generated_cols = meta$generated_columns,
                                          data_types = meta$data_types)
@@ -1123,6 +1132,8 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
   # Daher keine separate Logik hier nötig
 
   # DEFAULT VALUES
+  # Sequences of serial columns; they are set after the rows are written (set_serial_sequences() below)
+  serial_sequences <- data.frame(sequence = character(), column = character())
   if (!is.null(meta$default_values) && nrow(meta$default_values) > 0) {
     for (i in seq_len(nrow(meta$default_values))) {
       col <- meta$default_values$column_name[i]
@@ -1132,23 +1143,12 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       if (grepl("^nextval\\(", default)) {
         sequence_name <- sub("^nextval\\((.*)::regclass\\)$", "\\1", default)
         sequence_name <- gsub("'", "", sequence_name)
-        column_name <- gsub(paste0(schema, ".", table_name, "_"), "", sequence_name)
-        column_name <- gsub("_seq", "", column_name)
 
-        # Abfrage, um den Maximalwert der Spalte zu finden
-        max_value_query <- sprintf("
-          SELECT MAX(%s) AS max_value
-          FROM %s.%s;
-        ", column_name, schema, table_name)
-        max_value_result <- DBI::dbGetQuery(con, max_value_query)
-        max_value <- dplyr::coalesce(max_value_result$max_value, bit64::as.integer64(1))
-
-        DBI::dbExecute(con, "SET client_min_messages TO WARNING;")
+        # The sequence belongs to the column whose default it is
         sequence_creation_query <- sprintf("
           CREATE SEQUENCE IF NOT EXISTS %s
           OWNED BY %s.%s.%s;
-        ", sequence_name, schema, table_name, column_name)
-        DBI::dbExecute(con, "SET client_min_messages TO NOTICE;")
+        ", sequence_name, schema_quoted, table_name_quoted, DBI::dbQuoteIdentifier(con, col))
 
         tryCatch({
           DBI::dbExecute(con, sequence_creation_query)
@@ -1156,19 +1156,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
           # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
           cat(sprintf("Fehler beim Erstellen einer Sequenz: %s\n", e$message))
         })
-
-        # Setze den Sequenzwert auf den Maximalwert der Spalte
-        set_sequence_query <- sprintf("
-          SELECT setval('%s', %s, TRUE);
-        ", sequence_name, max_value)
-
-        tryCatch({
-          DBI::dbExecute(con, set_sequence_query)
-        }, error = function(e) {
-          # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
-          cat(sprintf("Fehler beim Definieren einer Sequenz: %s\n", e$message))
-        })
-
+        serial_sequences <- rbind(serial_sequences, data.frame(sequence = sequence_name, column = col))
       }
       # Spalten- und Tabellennamen quoten
       col_quoted <- DBI::dbQuoteIdentifier(con, col)
@@ -1298,6 +1286,24 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
   }
 
 
+  # Each serial sequence continues after the highest value of its column; an empty column starts at 1
+  set_serial_sequences <- function() {
+    for (i in seq_len(nrow(serial_sequences))) {
+      column_quoted <- DBI::dbQuoteIdentifier(con, serial_sequences$column[i])
+      set_sequence_query <- sprintf(
+        "SELECT setval(%s, COALESCE(MAX(%s), 1), MAX(%s) IS NOT NULL) FROM %s.%s",
+        DBI::dbQuoteString(con, serial_sequences$sequence[i]), column_quoted, column_quoted,
+        schema_quoted, table_name_quoted
+      )
+      tryCatch({
+        DBI::dbGetQuery(con, set_sequence_query)
+      }, error = function(e) {
+        # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
+        cat(sprintf("Fehler beim Definieren einer Sequenz: %s\n", e$message))
+      })
+    }
+  }
+
   # Write data in chunks to avoid memory issues
   total_rows <- nrow(table_data_with_meta$data)
 
@@ -1305,6 +1311,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     if (verbose) {
       message("  \u26a0\ufe0f Keine Daten zum Schreiben vorhanden")
     }
+    set_serial_sequences()
     return(NULL)
   }
 
@@ -1416,6 +1423,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     }
   }
 
+  set_serial_sequences()
   return(NULL)
 }
 
@@ -1675,19 +1683,20 @@ load_functions_to_new_db <- function(function_string, con, verbose = FALSE) {
         i <- i + 1
       }
 
-      # Entferne das '+' am Ende der Zeilen
-      function_code <- gsub("\\s*\\+\\s*", "\n", function_code)
+      # The definition comes from COPY ... CSV whole, without psql's "+" continuation marks,
+      # so it runs as it is: a "+" in it is part of the code
 
       # Führe die Funktionsdefinition aus
-      tryCatch({
+      loaded <- tryCatch({
         DBI::dbExecute(con, function_code)
-        loaded_count <- loaded_count + 1
+        TRUE
       }, error = function(e) {
-        error_count <- error_count + 1
         if (verbose) {
           cat(sprintf("\u26a0\ufe0f Error loading function %s: %s\n", function_name, e$message))
         }
+        FALSE
       })
+      if (loaded) loaded_count <- loaded_count + 1 else error_count <- error_count + 1
     }
   }
 

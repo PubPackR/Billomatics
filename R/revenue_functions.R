@@ -33,6 +33,17 @@ df_transpose <- function(df) {
 #' @export
 split_contract_into_days_per_month <-
   function(date_start, date_end) {
+    # The output keeps the dates as given; the count runs on Dates. On a POSIXct
+    # ceiling_date() stays on a month boundary, and every whole month got 0 days
+    input_start <- date_start
+    input_end <- date_end
+    if (inherits(date_start, "POSIXt")) {
+      date_start <- as.Date(date_start, tz = "Europe/Berlin")
+    }
+    if (inherits(date_end, "POSIXt")) {
+      date_end <- as.Date(date_end, tz = "Europe/Berlin")
+    }
+
     # the contract is OVER on the NEXT day otherwise his misses a day
     corrected_date_end <- date_end + lubridate::days(1)
 
@@ -85,8 +96,8 @@ split_contract_into_days_per_month <-
     }
     # save the monthly split up information as tibble
     tidyr::tibble(
-      StartDate = date_start,
-      EndDate = date_end,
+      StartDate = input_start,
+      EndDate = input_end,
       Month = all_months,
       #Months_running = months_running,
       ContractDaysInMonth = all_days_in_month,

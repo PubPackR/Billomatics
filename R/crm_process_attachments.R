@@ -162,11 +162,13 @@ prepare_companies_crm <- function(companies_crm) {
 #' @param attachments attachments file from crm main_data_files
 #' @param simplified_protocols protocols file (simplified) from crm main_data_files
 #' @param companies companies file from crm main_data_files (prepared with prepare_companies_crm())
+#' @param latest_rev_per_mensem rev_per_mensem with confirmation_number, StartDate, EndDate and Auftragsdatum; gives
+#'   each confirmation its start and end date and order date
 #' @return df with all offers and ABs from the CRM Feed
 #'
 #' @export
 get_expanded_AB_AN_from_CRM <- function(confirmations_billomat, offers_billomat, attachments, simplified_protocols,
-                                        companies) {
+                                        companies, latest_rev_per_mensem) {
 
   confirmations_billomat_non_cancelled <- confirmations_billomat %>%
     filter(status != "CANCELED" & status != "DRAFT")

@@ -20,7 +20,7 @@
 #' @param pages the setting to set a maximum number of pages to download, with 1000 pages as default (one page includes
 #'   250 entries)
 #' @return the tibble which contains all person_ids with the defined tag, the dates when it was created and updated and
-#'   the method and account who assigned it
+#'   the method and account who assigned it. A tibble with no rows and only people_id when no person has the tag.
 
 #' @export
 get_central_station_single_tags <- function(api_key, tag_to_export, pages = 1000) {
@@ -46,7 +46,8 @@ get_central_station_single_tags <- function(api_key, tag_to_export, pages = 1000
           "https://api.centralstationcrm.net/api/tags?perpage=250&page=",
           i,
           "&filter%5Bname%5D[equal]=",
-          tag_to_export
+          # Unencoded, "M&A Messe" would filter on "M"
+          utils::URLencode(tag_to_export, reserved = TRUE)
         ),
         httr::add_headers(headers)
       )
@@ -73,6 +74,11 @@ get_central_station_single_tags <- function(api_key, tag_to_export, pages = 1000
       print("Only part of the available data was exported")
       break
     }
+  }
+
+  # No person has the tag: there is no tag column to unnest
+  if (nrow(tag_data) == 0) {
+    return(tibble::tibble(people_id = integer()))
   }
 
   # unnest people and filter only tag_data with customers as participants
@@ -129,17 +135,14 @@ add_crm_tag <- function(headers, df) {
 
   for (p in seq_len(nrow(df))) {
 
-    #generate body string with person_id and pool_name
-    body_string <- paste0(
-      '{
-          "tag": {
-            "attachable_id": ', df$attachable_id[p], ',
-            "attachable_type": "', df$attachable_type[p], '",
-            "name": "', df$field_name[p], '",
-            "api_input": true
-            }
-          }'
-    )
+    # toJSON escapes quotes, backslashes and newlines in the tag name;
+    # as.numeric keeps an ID that arrives as character a JSON number
+    body_string <- as.character(jsonlite::toJSON(list(tag = list(
+      attachable_id = as.numeric(df$attachable_id[p]),
+      attachable_type = df$attachable_type[p],
+      name = as.character(df$field_name[p]),
+      api_input = TRUE
+    )), auto_unbox = TRUE))
 
     # execute post request with predefined header and body
     response <- crm_POST(

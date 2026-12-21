@@ -141,7 +141,7 @@ get_central_station_attachments <- function(api_key, protocols_vector) {
       response <- crm_GET2(
         paste0(
           "https://api.centralstationcrm.net/api/protocols/",
-          protocols_vector[i],
+          crm_id(protocols_vector[i]),
           "/attachments?perpage=250&page=1"
         ),
         headers
@@ -192,6 +192,13 @@ get_central_station_attachments <- function(api_key, protocols_vector) {
 #' @return Tibble with columns: protocol_id, success (logical), status_code, error_message
 #' @export
 move_crm_protocols <- function(headers, protocol_ids, target_person_id) {
+  if (length(target_person_id) != 1 || is.na(target_person_id) || target_person_id <= 0) {
+    stop("target_person_id must be one positive CRM person ID")
+  }
+  if (target_person_id %in% PROTECTED_CRM_LEAD_IDS) {
+    stop("target_person_id ", crm_id(target_person_id), " is a protected test lead and must not receive protocols")
+  }
+
   if (length(protocol_ids) == 0) {
     warning("No protocol IDs provided")
     return(tibble::tibble(
@@ -213,11 +220,11 @@ move_crm_protocols <- function(headers, protocol_ids, target_person_id) {
     # NULL when the request went through, the error's message when it threw
     request_error <- tryCatch({
       body_string <- paste0(
-        '{"protocol": {"person_ids": [', target_person_id, "]}}"
+        '{"protocol": {"person_ids": [', crm_id(target_person_id), "]}}"
       )
 
       response <- crm_PUT2(
-        paste0("https://api.centralstationcrm.net/api/protocols/", protocol_ids[i]),
+        paste0("https://api.centralstationcrm.net/api/protocols/", crm_id(protocol_ids[i])),
         headers,
         body_string
       )
@@ -287,7 +294,7 @@ delete_crm_protocols <- function(headers, protocol_ids) {
     # NULL when the request went through, the error's message when it threw
     request_error <- tryCatch({
       response <- crm_DELETE2(
-        paste0("https://api.centralstationcrm.net/api/protocols/", protocol_ids[i]),
+        paste0("https://api.centralstationcrm.net/api/protocols/", crm_id(protocol_ids[i])),
         headers
       )
 

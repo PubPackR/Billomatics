@@ -10,9 +10,10 @@ extract_all_table_names(x)
 \item{x}{Das \code{lazy_query}-Objekt eines \code{tbl}.}
 }
 \value{
-Ein Character-Vektor mit eindeutigen Tabellennamen.
+Ein Character-Vektor mit eindeutigen Tabellennamen, in the order they appear in the query.
 }
 \description{
-Rekursiv alle Tabellen-Namen aus einem \code{lazy_query}-Objekt extrahieren.
+Walks the whole query tree and returns the table of every base query in it: of a plain table, of each side of
+a join or union, and of the tables inside a subquery.
 }
 \keyword{internal}

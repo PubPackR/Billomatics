@@ -39,7 +39,7 @@ get_crm_custom_fields <- function(headers, df) {
     url <- paste0(
       "https://api.centralstationcrm.net/api/",
       attachable_type, "/",
-      attachable_id,
+      crm_id(attachable_id),
       "/custom_fields"
     )
 
@@ -149,22 +149,20 @@ add_crm_custom_fields <- function(headers, df) {
 
   for (a in seq_len(nrow(df))) {
 
-    #generate body string with person_id and pool_name
-    body_string <- paste0(
-      '{
-          "custom_field": {
-              "attachable_type": "', df$attachable_type_string[a], '",
-              "attachable_id": ', df$attachable_id[a], ',
-              "custom_fields_type_id": ', df$field_name[a], ',
-              "name": "', df$value[a], '",
-              "api_input": true
-            }
-          }'
-    )
+    # toJSON escapes quotes, backslashes and newlines in the value. The IDs stay
+    # JSON numbers and the value a JSON string, as in the body paste0 built:
+    # callers pass field_name as character (crm-tagging: as.character(field_type_id))
+    body_string <- as.character(jsonlite::toJSON(list(custom_field = list(
+      attachable_type = df$attachable_type_string[a],
+      attachable_id = as.numeric(df$attachable_id[a]),
+      custom_fields_type_id = as.numeric(df$field_name[a]),
+      name = as.character(df$value[a]),
+      api_input = TRUE
+    )), auto_unbox = TRUE))
 
     # execute post request with predefined header and body
     response <- crm_POST(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[a], "/", df$attachable_id[a],
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[a], "/", crm_id(df$attachable_id[a]),
              "/custom_fields"),
       headers,
       body_string,
@@ -296,20 +294,16 @@ update_crm_custom_fields <- function(headers, df) {
 
   for (u in seq_len(nrow(df))) {
 
-    # Generate body string for update
-    body_string <- paste0(
-      '{
-          "custom_field": {
-              "custom_fields_type_id": ', df$field_name[u], ',
-              "name": "', df$value[u], '"
-            }
-          }'
-    )
+    # Generate body string for update; toJSON escapes the value, see add_crm_custom_fields()
+    body_string <- as.character(jsonlite::toJSON(list(custom_field = list(
+      custom_fields_type_id = as.numeric(df$field_name[u]),
+      name = as.character(df$value[u])
+    )), auto_unbox = TRUE))
 
     # Execute PUT request with predefined header and body
     response <- crm_PUT(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[u], "/", df$attachable_id[u],
-             "/custom_fields/", df$custom_fields_id[u]),
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[u], "/", crm_id(df$attachable_id[u]),
+             "/custom_fields/", crm_id(df$custom_fields_id[u])),
       headers,
       body_string,
       "raw"
@@ -379,6 +373,24 @@ manage_crm_custom_fields <- function(headers, df) {
   df_update <- df %>% filter(action == "update")
   df_remove <- df %>% filter(action == "remove")
 
+  # Validate UPDATE and DELETE rows before any request, so an invalid row
+  # cannot stop the function after the adds are already written
+  if (nrow(df_update) > 0 || nrow(df_remove) > 0) {
+    validate_required_columns(df, "custom_fields_id")
+  }
+  if (any(is.na(df_update$custom_fields_id))) {
+    stop("\u274c custom_fields_id is required for UPDATE operations but is NA in some rows")
+  }
+  if (any(is.na(df_remove$custom_fields_id))) {
+    stop("\u274c custom_fields_id is required for DELETE operations but is NA in some rows")
+  }
+  if (nrow(df_update) > 0) {
+    validate_custom_fields_id(df_update)
+  }
+  if (nrow(df_remove) > 0) {
+    validate_custom_fields_id(df_remove)
+  }
+
   # Execute CREATE operations
   if (nrow(df_add) > 0) {
     df_add_prepared <- df_add %>%
@@ -390,11 +402,6 @@ manage_crm_custom_fields <- function(headers, df) {
 
   # Execute UPDATE operations
   if (nrow(df_update) > 0) {
-    # Validate that custom_fields_id exists for updates
-    if (any(is.na(df_update$custom_fields_id))) {
-      stop("\u274c custom_fields_id is required for UPDATE operations but is NA in some rows")
-    }
-
     df_update_prepared <- df_update %>%
       mutate(value = new_value) %>%
       select(attachable_id, attachable_type, field_name, value, custom_fields_id, action, field_type)
@@ -404,11 +411,6 @@ manage_crm_custom_fields <- function(headers, df) {
 
   # Execute DELETE operations
   if (nrow(df_remove) > 0) {
-    # Validate that custom_fields_id exists for deletes
-    if (any(is.na(df_remove$custom_fields_id))) {
-      stop("\u274c custom_fields_id is required for DELETE operations but is NA in some rows")
-    }
-
     df_remove_prepared <- df_remove %>%
       select(attachable_id, attachable_type, custom_fields_id, action, field_type)
 

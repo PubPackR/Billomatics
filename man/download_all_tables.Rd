@@ -20,7 +20,7 @@ download_all_tables(
 
 \item{billomatID}{please provide your billomat ID here}
 
-\item{billomatDB}{the local billomat db}
+\item{billomatDB}{DBI connection to the local billomat SQLite db; the tables are written into it}
 
 \item{encryption_key_db}{the key the entries are encrypted with}
 }

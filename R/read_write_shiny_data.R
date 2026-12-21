@@ -57,10 +57,11 @@ save_shiny_data <- function(object, file, path_to_shiny_files = "../../base-data
     stop("In Function saveShinyData: Variable 'file' has to end on .RDS")
   }
 
-  #determine paths froms parameters
-  name_of_file <- gsub(".*/([^/]+)$", "\\1", file)
-  file_path <- gsub(name_of_file, "", file)
-  file_path <- gsub("/$", "", file_path)
+  # determine paths from parameters; basename() and dirname() take the path apart literally,
+  # a regex built from the file name broke on names with "(" or "+"
+  name_of_file <- basename(file)
+  file_path <- dirname(file)
+  if (file_path == ".") file_path <- ""
   path <- paste0(path_to_shiny_files, "/", name_of_app(), "/", file_path)
 
   #create directory if not exists

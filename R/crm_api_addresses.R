@@ -39,7 +39,7 @@ get_crm_addresses <- function(headers, df) {
     url <- paste0(
       "https://api.centralstationcrm.net/api/",
       attachable_type, "/",
-      attachable_id,
+      crm_id(attachable_id),
       "/addrs"
     )
 
@@ -174,7 +174,8 @@ add_crm_addresses <- function(headers, df) {
 
     # Execute POST request
     response <- crm_POST(
-      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[p], "/", df$attachable_id[p], "/addrs"),
+      paste0("https://api.centralstationcrm.net/api/", df$attachable_type[p], "/", crm_id(df$attachable_id[p]),
+             "/addrs"),
       headers,
       body_string,
       "json"
@@ -241,8 +242,8 @@ remove_crm_addresses <- function(headers, df) {
     url <- paste0(
       "https://api.centralstationcrm.net/api/",
       df$attachable_type[r], "/",
-      df$attachable_id[r], "/addrs/",
-      df$address_id[r]
+      crm_id(df$attachable_id[r]), "/addrs/",
+      crm_id(df$address_id[r])
     )
 
     # Execute DELETE request

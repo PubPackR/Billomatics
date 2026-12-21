@@ -1,4 +1,5 @@
-library(tidyverse)
+library(dplyr)
+library(tidyr)
 library(testthat)
 
 test_that("fixed_commont_typos in note", {

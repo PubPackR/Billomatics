@@ -13,6 +13,10 @@
 #' }
 #' Otherwise, it is classified as follow-up order (FALSE).
 #'
+#' A contract is one confirmation. When its rows have different \code{service_end} dates (one row per
+#' position or month), the latest one counts. Contracts of a client ordered on the same day are taken in the
+#' order of their \code{confirmation_number}. The result therefore does not depend on the order of the rows.
+#'
 #' @param df A dataframe containing contract data. Must include the columns:
 #'   \code{client_id}, \code{confirmation_number}, \code{order_date},
 #'   \code{service_start}, and \code{service_end}.
@@ -29,10 +33,14 @@ classify_first_order <- function(df) {
     stop(paste("Missing required columns in dataframe:", paste(missing, collapse = ", ")))
   }
 
-  # 2. Get unique contracts with their order and service dates
+  # 2. One row per contract, the one with its latest service_end (NA only when all are NA).
+  #    A confirmation has a row per position and month, and its positions can end on different
+  #    dates: distinct() alone kept whichever row came first, so the result depended on row order
   contracts <- df %>%
+    dplyr::arrange(confirmation_number, dplyr::desc(service_end), order_date, client_id) %>%
     dplyr::distinct(confirmation_number, .keep_all = TRUE) %>%
-    dplyr::arrange(dplyr::desc(is.na(order_date)), client_id, order_date)
+    # confirmation_number decides between contracts ordered on the same day
+    dplyr::arrange(dplyr::desc(is.na(order_date)), client_id, order_date, confirmation_number)
 
   # 3. Classify based on revenue gaps (service_end -> next order_date)
   contracts_classified <- contracts %>%

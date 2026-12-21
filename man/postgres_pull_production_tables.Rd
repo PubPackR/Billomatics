@@ -39,6 +39,8 @@ into the local DB.}
 \value{
 The SSH key passphrase (\code{ssh_session[[2]]}), so the next call can reuse it. The remote psql calls
 connect through application-user's pg service; no production credential is fetched (see \code{remote_psql()}).
+Stops with an error of class \code{billomatics_table_download_failed}, which carries \code{table} and \code{passphrase},
+when the table cannot be downloaded.
 }
 \description{
 This internal utility function connects to the production environment via SSH, retrieves the specified table

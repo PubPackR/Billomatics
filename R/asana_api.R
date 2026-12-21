@@ -29,6 +29,7 @@ get_asana_task_details <- function(task_id, api_token, logger) {
   resp <- tryCatch(
     request(url) |>
       req_auth_bearer_token(token = api_token) |>
+      req_error(is_error = function(resp) FALSE) |>
       req_perform(),
     error = function(e) {
       error(logger, paste("\u274c Network error while retrieving task details:", e$message))
@@ -99,6 +100,7 @@ post_asana_comment <- function(task_gid, comment_text, api_token, logger) {
         "Content-Type" = "application/json"
       ) |>
       req_body_json(body) |>
+      req_error(is_error = function(resp) FALSE) |>
       req_perform()
 
     # Check response status
@@ -228,7 +230,7 @@ get_asana_project_sections <- function(project_id, api_token, logger = NULL) {
 
   # Return NULL if no sections found
   if (length(sections_data) == 0) {
-    if (!is.null(logger)) warn(logger, paste("\u26a0\ufe0f No sections found for project:", project_id))
+    if (!is.null(logger)) log4r::warn(logger, paste("\u26a0\ufe0f No sections found for project:", project_id))
     return(NULL)
   }
 
@@ -283,7 +285,7 @@ get_asana_task_templates <- function(project_id, asana_token, logger) {
 
   # Handle response if request fails
   if (is.null(response)) {
-    warn(logger, paste("\u26a0\ufe0f No response received for project_id:", project_id))
+    log4r::warn(logger, paste("\u26a0\ufe0f No response received for project_id:", project_id))
     return(NULL)
   }
 
@@ -330,7 +332,7 @@ get_asana_task_template_details <- function(task_template_gid, asana_token, logg
 
   # Return NULL if request failed
   if (is.null(response)) {
-    warn(logger, paste("\u26a0\ufe0f No response received for template_gid:", task_template_gid))
+    log4r::warn(logger, paste("\u26a0\ufe0f No response received for template_gid:", task_template_gid))
     return(NULL)
   }
 
@@ -393,7 +395,7 @@ get_asana_task_template_details_with_nested_subtasks <- function(task_template_g
 
   # Return NULL if request failed
   if (is.null(response)) {
-    warn(logger, paste("\u26a0\ufe0f No response received for template_gid:", task_template_gid))
+    log4r::warn(logger, paste("\u26a0\ufe0f No response received for template_gid:", task_template_gid))
     return(NULL)
   }
 
@@ -431,6 +433,7 @@ get_asana_subtasks <- function(task_id, api_token, logger) {
   resp <- tryCatch(
     request(url) |>
       req_auth_bearer_token(token = api_token) |>
+      req_error(is_error = function(resp) FALSE) |>
       req_perform(),
     error = function(e) {
       error(logger, paste("\u274c Network error while retrieving subtasks:", e$message))
@@ -513,6 +516,7 @@ create_asana_subtask <- function(parent_task_gid, subtask_name, api_token, logge
     request(url) |>
       req_auth_bearer_token(api_token) |>
       req_body_json(body) |>
+      req_error(is_error = function(resp) FALSE) |>
       req_perform(),
     error = function(e) {
       error(logger, paste("\u274c Network error while creating subtask:", e$message))
@@ -672,15 +676,17 @@ create_asana_tag <- function(workspace_id, tag_name, asana_token, logger) {
     })
 
     if (!is.null(tag_id)) {
-      info(logger, paste("\u2705 Successfully created tag '{tag_name}' in workspace {workspace_id} with ID {tag_id}."))
+      info(logger, paste0(
+        "\u2705 Successfully created tag '", tag_name, "' in workspace ", workspace_id, " with ID ", tag_id, "."
+      ))
       return(tag_id)
     } else {
-      warn(logger, paste("\u26a0\ufe0f Tag '{tag_name}' created but unable to extract tag ID."))
+      log4r::warn(logger, paste0("\u26a0\ufe0f Tag '", tag_name, "' created but unable to extract tag ID."))
       return(NULL)
     }
   } else {
-    error(logger, paste(
-      "\u274c Failed to create tag '{tag_name}' in workspace {workspace_id}. Status code:", status_code
+    error(logger, paste0(
+      "\u274c Failed to create tag '", tag_name, "' in workspace ", workspace_id, ". Status code: ", status_code
     ))
     error(logger, paste("Response body:", response_body))
     return(NULL)
@@ -693,7 +699,7 @@ create_asana_tag <- function(workspace_id, tag_name, asana_token, logger) {
 #'
 #' @param workspace_id Workspace id for the asana board
 #' @param asana_key Asana key (bearer) for the asana board
-#' @return All tags in the asana board
+#' @return All tags in the asana board. Stops when Asana answers a page with an error.
 #' @export
 get_all_asana_tags <- function(workspace_id, asana_key) {
 
@@ -716,6 +722,12 @@ get_all_asana_tags <- function(workspace_id, asana_key) {
         "authorization" = paste("Bearer", asana_key)
       )
     )
+
+    # A failed page stops the call; the tags read so far would otherwise look like all of them
+    if (httr::status_code(response) != 200) {
+      stop("Asana answered HTTP ", httr::status_code(response), " for the tags of workspace ", workspace_id, ": ",
+           httr::content(response, "text", encoding = "UTF-8"), call. = FALSE)
+    }
 
     content <- content(response, as = "parsed", encoding = "UTF-8")
 
@@ -824,7 +836,7 @@ delete_asana_tag <- function(tag_id, asana_key, request_func = DELETE) {
 #' @param project_id The GID of the project
 #' @param api_token The Asana API token
 #' @param logger The logger object
-#' @return A list of custom field GIDs
+#' @return A list of custom field GIDs. Stops when Asana answers with an error.
 #' @export
 get_asana_custom_field_gids <- function(project_id, api_token, logger) {
 
@@ -835,6 +847,15 @@ get_asana_custom_field_gids <- function(project_id, api_token, logger) {
     req_method("GET") |>
     req_error(is_error = function(resp) FALSE) |>
     req_perform()
+
+  # An error answer has no data, which would otherwise look like a project without custom fields
+  status_code <- resp_status(resp)
+  if (status_code != 200) {
+    error_message <- paste0("Asana answered HTTP ", status_code, " for the custom fields of project ", project_id, ": ",
+                            resp_body_string(resp))
+    if (!is.null(logger)) error(logger, error_message)
+    stop(error_message, call. = FALSE)
+  }
 
   fromJSON(resp_body_string(resp))
 }
@@ -1012,6 +1033,7 @@ update_asana_custom_field <- function(task_gid, custom_field_gid, new_value, api
         req_auth_bearer_token(token = api_token) |>
         req_method("PUT") |>
         req_body_json(body) |>
+        req_error(is_error = function(resp) FALSE) |>
         req_perform()
     },
     error = function(e) {
@@ -1039,6 +1061,7 @@ update_asana_custom_field <- function(task_gid, custom_field_gid, new_value, api
       "404" = "\u274c Not Found: Task ID may be incorrect or inaccessible.",
       paste0("\u274c Unexpected error (HTTP ", status_code, ").")
     )
+    error(logger, paste(error_message, "| Response body:", resp_body_string(resp)))
 
     return(FALSE)
   }
@@ -1083,6 +1106,7 @@ set_asana_due_date <- function(task_gid, due_date, api_token, logger) {
         req_auth_bearer_token(token = api_token) |>
         req_method("PUT") |>
         req_body_json(body) |>
+        req_error(is_error = function(resp) FALSE) |>
         req_perform()
     },
     error = function(e) {
@@ -1132,10 +1156,17 @@ set_asana_due_date <- function(task_gid, due_date, api_token, logger) {
 #' @return The assignee information or NULL if unassigned
 #' @export
 get_asana_task_assignee_from_url <- function(api_token, task_url, logger) {
-  # 1. Parse the URL and get the Task GID.
-  #    Asana URLs are typically ".../0/PROJECT_GID/TASK_GID".
-  splitted_url <- strsplit(task_url, "/")[[1]]
-  task_gid <- splitted_url[length(splitted_url)]
+  # 1. Parse the URL and get the Task GID: ".../task/TASK_GID" in the current URL format, otherwise
+  #    the last GID segment, as in ".../0/PROJECT_GID/TASK_GID" or ".../0/0/TASK_GID/f".
+  #    A GID never starts with 0; the old URL format uses "0" as a placeholder.
+  url_path <- sub("[?#].*$", "", task_url)
+  task_match <- regmatches(url_path, regexec("/task/([1-9][0-9]*)", url_path))[[1]]
+  numeric_segments <- grep("^[1-9][0-9]*$", strsplit(url_path, "/")[[1]], value = TRUE)
+  task_gid <- if (length(task_match) == 2) task_match[2] else utils::tail(numeric_segments, 1)
+  if (length(task_gid) == 0) {
+    error(logger, paste("\u274c No task GID found in the Asana URL:", task_url))
+    return(NULL)
+  }
 
   # 2. Construct the Asana Task endpoint
   endpoint <- paste0("https://app.asana.com/api/1.0/tasks/", task_gid)
@@ -1428,6 +1459,7 @@ move_asana_task_to_section <- function(task_id, section_id, api_token, logger) {
       req_auth_bearer_token(api_token) |>
       req_method("POST") |>
       req_body_json(body, auto_unbox = TRUE) |>
+      req_error(is_error = function(resp) FALSE) |>
       req_perform()
   }, error = function(e) {
     error(logger, paste("\u274c Network error while moving task:", e$message))
