@@ -35,7 +35,8 @@ will be deleted (based on the conflict keys).}
 for insert/update operations. If \code{FALSE} (default), the ID column is excluded from updates.}
 }
 \value{
-A \code{data.frame} with the returned columns (if \code{returning_cols} is set), otherwise \code{invisible(NULL)}.
+A \code{data.frame} with the \code{returning_cols} of the rows this call inserted or updated (if \code{returning_cols}
+is set; rows left alone by \verb{DO NOTHING} are not in it), otherwise \code{invisible(NULL)}.
 }
 \description{
 Performs an UPSERT (insert or update) operation into a PostgreSQL table.
@@ -48,21 +49,27 @@ and automatically generated IDs (e.g., serial) can be returned if requested.
 \item Columns in \code{data} that do not exist in the target table are ignored with a warning.
 \item Only columns other than \code{created_at}, \code{updated_at}, and \code{match_cols} are updated.
 \item By default, the "id" column is excluded from updates. Set \code{allow_manual_id = TRUE} to include it.
-\item A temporary table is created and used to perform the UPSERT.
+\item With \code{match_cols = "id"} and \code{allow_manual_id = FALSE} the ids are not written, so every row is inserted as a
+new one. Combined with \code{delete_missing = TRUE} the function stops before any write.
+\item A row with NA in a \code{match_cols} column never matches a stored row: it is inserted as a new row, with a warning.
+With \code{delete_missing = TRUE} the function stops before any write.
+\item A temporary table is created and used to perform the UPSERT. POSIXct columns are sent with microsecond
+precision, list columns for array columns as quoted array literals (NA elements become NULL), and column names
+are quoted.
 \item If \code{delete_missing = TRUE}, all entries not found in the current data based on \code{match_cols} will be deleted.
 }
 }
 \examples{
 \dontrun{
-  # Standard upsert with auto-generated IDs
+  # Standard upsert on a natural key, with auto-generated IDs
   postgres_upsert_data(
     con = my_connection,
     schema = "raw",
     table = "my_table",
     data = my_dataframe,
-    match_cols = c("id"),
+    match_cols = c("external_id"),
     delete_missing = TRUE,
-    returning_cols = c("id", "updated_at")
+    returning_cols = c("id", "external_id", "updated_at")
   )
 
   # Upsert with manually provided IDs (e.g., from external API)

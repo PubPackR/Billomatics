@@ -9,7 +9,7 @@ custom_decrypt_db(df, columns_to_decrypt, key = NULL)
 \arguments{
 \item{df}{The dataframe to be decrypted.}
 
-\item{columns_to_decrypt}{The columns that need to be decrpyted.}
+\item{columns_to_decrypt}{The columns that need to be decrpyted. NULL decrypts every column.}
 
 \item{key}{The key.}
 }

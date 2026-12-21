@@ -1,0 +1,125 @@
+# postgres_upsert_data without a database: the DBI calls are stubbed and record what
+# would be sent. test-postgres_upsert_data_pg.R runs the same cases against a real
+# PostgreSQL when one is configured.
+
+# A copy of postgres_upsert_data whose database is a table with the given columns
+fake_upsert <- function(table_columns, array_cols = character()) {
+  recorded <- new.env()
+  recorded$sql <- character()
+  recorded$tables <- list()
+  col_types <- data.frame(
+    column_name = table_columns,
+    data_type = ifelse(table_columns %in% array_cols, "ARRAY", "text"),
+    udt_name = ifelse(table_columns %in% array_cols, "_text", "text")
+  )
+  upsert <- postgres_upsert_data
+  mockery::stub(upsert, "DBI::dbListFields", function(...) table_columns)
+  mockery::stub(upsert, "DBI::dbWriteTable", function(con, name, value, ...) {
+    recorded$tables[[length(recorded$tables) + 1]] <- value
+  })
+  mockery::stub(upsert, "DBI::dbExecute", function(con, sql) {
+    recorded$sql <- c(recorded$sql, as.character(sql))
+    0
+  })
+  mockery::stub(upsert, "DBI::dbGetQuery", function(con, sql) {
+    if (grepl("information_schema", sql)) return(col_types)
+    recorded$sql <- c(recorded$sql, as.character(sql))
+    data.frame()
+  })
+  mockery::stub(upsert, "DBI::dbRemoveTable", function(...) TRUE)
+  list(upsert = upsert, recorded = recorded)
+}
+
+test_that("pg_array_literal quotes each element and writes NA as NULL", {
+  expect_equal(pg_array_literal(c("a,b", NA, "q\"t", "back\\slash")), "{\"a,b\",NULL,\"q\\\"t\",\"back\\\\slash\"}")
+  expect_equal(pg_array_literal(c(1e5, 2.5)), "{\"100000\",\"2.5\"}")
+  expect_true(is.na(pg_array_literal(NULL)))
+  expect_true(is.na(pg_array_literal(character())))
+})
+
+test_that("pg_timestamp_text rounds to the microsecond in UTC and keeps NA", {
+  x <- as.POSIXct("2024-01-01 10:00:00", tz = "Europe/Berlin") + c(0.238, 0.9999996, NA)
+
+  expect_equal(pg_timestamp_text(x), c("2024-01-01 09:00:00.238000+00", "2024-01-01 09:00:01.000000+00", NA))
+})
+
+test_that("postgres_upsert_data stops before any write on match_cols id with delete_missing but no manual ids", {
+  db <- fake_upsert(c("id", "v"))
+
+  expect_error(
+    db$upsert(DBI::ANSI(), "raw", "t", data.frame(id = 1:2, v = "a"), match_cols = "id", delete_missing = TRUE),
+    "allow_manual_id is FALSE"
+  )
+  expect_length(db$recorded$tables, 0)
+  expect_length(db$recorded$sql, 0)
+})
+
+test_that("postgres_upsert_data still inserts new rows on match_cols id without delete_missing", {
+  db <- fake_upsert(c("id", "v"))
+
+  expect_message(
+    db$upsert(DBI::ANSI(), "raw", "t", data.frame(id = NA, v = "a"), match_cols = "id"),
+    "every row is inserted as a new row"
+  )
+  expect_length(db$recorded$sql, 1)
+  expect_match(db$recorded$sql, "INSERT INTO", fixed = TRUE)
+})
+
+test_that("postgres_upsert_data stops before any write on an NA key with delete_missing", {
+  db <- fake_upsert(c("id", "k", "v"))
+
+  expect_error(
+    db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = c("a", NA), v = 1:2), match_cols = "k", delete_missing = TRUE),
+    "1 row\\(s\\) have NA in the match_cols \\(k\\)"
+  )
+  expect_length(db$recorded$tables, 0)
+  expect_length(db$recorded$sql, 0)
+})
+
+test_that("postgres_upsert_data warns about an NA key without delete_missing and inserts the row", {
+  db <- fake_upsert(c("id", "k", "v"))
+
+  expect_warning(
+    db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = c("a", NA), v = 1:2), match_cols = "k"),
+    "inserted as new rows"
+  )
+  expect_length(db$recorded$sql, 1)
+})
+
+test_that("postgres_upsert_data quotes column names, casts timestamps back and returns only its own rows", {
+  db <- fake_upsert(c("id", "Key", "order", "ts"))
+  data <- data.frame(Key = "a", order = 1L, ts = as.POSIXct("2024-01-01 10:00:00.238", tz = "UTC"))
+
+  db$upsert(DBI::ANSI(), "raw", "t", data, match_cols = "Key", returning_cols = c("id", "Key"))
+
+  sql <- db$recorded$sql
+  expect_length(sql, 1)
+  expect_match(sql, "INSERT INTO \"raw\".\"t\" (\"Key\", \"order\", \"ts\")", fixed = TRUE)
+  expect_match(sql, "SELECT \"Key\", \"order\", \"ts\"::timestamptz", fixed = TRUE)
+  expect_match(sql, "ON CONFLICT (\"Key\")", fixed = TRUE)
+  expect_match(sql, "\"order\" = EXCLUDED.\"order\"", fixed = TRUE)
+  expect_match(sql, "RETURNING \"id\", \"Key\"", fixed = TRUE)
+  expect_equal(db$recorded$tables[[1]]$ts, "2024-01-01 10:00:00.238000+00")
+})
+
+test_that("postgres_upsert_data casts timestamps back in the delete_missing join", {
+  db <- fake_upsert(c("id", "ts", "v"))
+  data <- data.frame(ts = as.POSIXct("2024-01-01 10:00:00.238", tz = "UTC"), v = "a")
+
+  db$upsert(DBI::ANSI(), "raw", "t", data, match_cols = "ts", delete_missing = TRUE)
+
+  expect_length(db$recorded$sql, 2)
+  expect_match(db$recorded$sql[2], "t.\"ts\" = temp.\"ts\"::timestamptz", fixed = TRUE)
+  expect_equal(db$recorded$tables[[2]]$ts, "2024-01-01 10:00:00.238000+00")
+})
+
+test_that("postgres_upsert_data writes list columns for array columns as quoted literals", {
+  db <- fake_upsert(c("id", "k", "tags"), array_cols = "tags")
+  data <- data.frame(k = "x")
+  data$tags <- list(c("a,b", NA))
+
+  db$upsert(DBI::ANSI(), "raw", "t", data, match_cols = "k")
+
+  expect_equal(db$recorded$tables[[1]]$tags, "{\"a,b\",NULL}")
+  expect_match(db$recorded$sql, "\"tags\"::text[]", fixed = TRUE)
+})

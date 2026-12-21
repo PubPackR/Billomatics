@@ -13,13 +13,13 @@
 #' You are able to specifiy which columns you want to decrypt.
 #'
 #' @param df The dataframe to be decrypted.
-#' @param columns_to_decrypt The columns that need to be decrpyted.
+#' @param columns_to_decrypt The columns that need to be decrpyted. NULL decrypts every column.
 #' @param key The key.
 #' @return The specified columns of the database table gets decrypted
 #' @export
 custom_decrypt_db <- function(df, columns_to_decrypt, key = NULL) {
   df_decrypted <- df
-  columns_to_decrpyt <- columns_to_decrypt %||% names(df)
+  columns_to_decrypt <- columns_to_decrypt %||% names(df)
 
   df_decrypted[columns_to_decrypt] <- lapply(df[columns_to_decrypt], function(col) {
     sapply(col, function(value) {
@@ -54,27 +54,34 @@ custom_decrypt_db <- function(df, columns_to_decrypt, key = NULL) {
 #' @param allow_manual_id Logical. If `TRUE`, the ID column can be manually provided in `data` and will be used
 #'        for insert/update operations. If `FALSE` (default), the ID column is excluded from updates.
 #'
-#' @return A `data.frame` with the returned columns (if `returning_cols` is set), otherwise `invisible(NULL)`.
+#' @return A `data.frame` with the `returning_cols` of the rows this call inserted or updated (if `returning_cols`
+#'   is set; rows left alone by `DO NOTHING` are not in it), otherwise `invisible(NULL)`.
 #'
 #' @details
 #' - If `match_cols` is not specified, the function looks for a typical ID column (e.g., "id").
 #' - Columns in `data` that do not exist in the target table are ignored with a warning.
 #' - Only columns other than `created_at`, `updated_at`, and `match_cols` are updated.
 #' - By default, the "id" column is excluded from updates. Set `allow_manual_id = TRUE` to include it.
-#' - A temporary table is created and used to perform the UPSERT.
+#' - With `match_cols = "id"` and `allow_manual_id = FALSE` the ids are not written, so every row is inserted as a
+#'   new one. Combined with `delete_missing = TRUE` the function stops before any write.
+#' - A row with NA in a `match_cols` column never matches a stored row: it is inserted as a new row, with a warning.
+#'   With `delete_missing = TRUE` the function stops before any write.
+#' - A temporary table is created and used to perform the UPSERT. POSIXct columns are sent with microsecond
+#'   precision, list columns for array columns as quoted array literals (NA elements become NULL), and column names
+#'   are quoted.
 #' - If `delete_missing = TRUE`, all entries not found in the current data based on `match_cols` will be deleted.
 #'
 #' @examples
 #' \dontrun{
-#'   # Standard upsert with auto-generated IDs
+#'   # Standard upsert on a natural key, with auto-generated IDs
 #'   postgres_upsert_data(
 #'     con = my_connection,
 #'     schema = "raw",
 #'     table = "my_table",
 #'     data = my_dataframe,
-#'     match_cols = c("id"),
+#'     match_cols = c("external_id"),
 #'     delete_missing = TRUE,
-#'     returning_cols = c("id", "updated_at")
+#'     returning_cols = c("id", "external_id", "updated_at")
 #'   )
 #'
 #'   # Upsert with manually provided IDs (e.g., from external API)
@@ -141,19 +148,73 @@ postgres_upsert_data <- function(con, schema, table, data,
     if (length(match_cols) == 0) stop("Keine 'match_cols' angegeben und keine typische ID-Spalte gefunden.")
   }
 
+  # "id" as a key without allow_manual_id: the id is not written, so ON CONFLICT (id) never fires and
+  # every row is inserted as a new one. delete_missing would then compare the table with ids that were
+  # never written and delete the rows it has just inserted, so that combination stops before any write
+  id_not_written <- "id" %in% match_cols && !allow_manual_id
+  if (id_not_written && delete_missing) {
+    stop("match_cols contains \"id\", but allow_manual_id is FALSE, so the ids are not written and every row is ",
+         "inserted as a new one. delete_missing = TRUE would then delete these rows again. Set allow_manual_id = TRUE ",
+         "or match on a natural key.")
+  }
+  if (id_not_written) {
+    message("match_cols contains \"id\", but allow_manual_id is FALSE: every row is inserted as a new row.")
+  }
+
+  # A key with NA never matches a stored row, so its row is inserted again on every run. With
+  # delete_missing the same call would delete it again, with every other row whose key is NA
+  key_cols <- intersect(if (id_not_written) setdiff(match_cols, "id") else match_cols, colnames(data))
+  na_key_rows <- if (length(key_cols) > 0) sum(!stats::complete.cases(data[key_cols])) else 0
+  if (na_key_rows > 0) {
+    na_key_message <- paste0(na_key_rows, " row(s) have NA in the match_cols (", paste(key_cols, collapse = ", "), ")")
+    if (delete_missing) {
+      stop(na_key_message, ": with delete_missing = TRUE they would be inserted and deleted again. ",
+           "Fill or drop these rows first.")
+    }
+    warning(na_key_message, ": they never match a stored row and are inserted as new rows.", call. = FALSE)
+  }
+
+  # Spaltentypen der Zieltabelle abfragen für Array-Casts
+  type_query <- glue::glue("
+    SELECT column_name, data_type, udt_name
+    FROM information_schema.columns
+    WHERE table_schema = {DBI::dbQuoteString(con, schema)} AND table_name = {DBI::dbQuoteString(con, table)}
+  ")
+  col_types <- DBI::dbGetQuery(con, type_query)
+  array_cols <- col_types$column_name[col_types$data_type == "ARRAY"]
+
   # List-Spalten in PostgreSQL Array-Format konvertieren
   data_for_write <- data
   list_cols <- sapply(data_for_write, is.list)
   if (any(list_cols)) {
     for (col_name in names(list_cols)[list_cols]) {
-      data_for_write[[col_name]] <- sapply(data_for_write[[col_name]], function(x) {
-        if (is.null(x) || length(x) == 0) {
-          return(NA_character_)  # NULL wird als NA übergeben
-        } else {
-          # Konvertiere zu PostgreSQL Array-Format: {element1,element2,element3}
-          paste0("{", paste(x, collapse = ","), "}")
-        }
-      })
+      # An array column gets quoted elements, so a comma stays inside its element and NA becomes NULL.
+      # Any other target column keeps the unquoted form it got before
+      to_literal <- if (col_name %in% array_cols) pg_array_literal else function(x) {
+        if (is.null(x) || length(x) == 0) NA_character_ else paste0("{", paste(x, collapse = ","), "}")
+      }
+      data_for_write[[col_name]] <- vapply(data_for_write[[col_name]], to_literal, character(1), USE.NAMES = FALSE)
+    }
+  }
+
+  # Timestamps go to the temporary table as UTC text with microseconds and are cast back below. Written as
+  # POSIXct, a sub-second value arrives truncated (.238 as .237999) and no longer matches its stored key
+  timestamp_cols <- names(data_for_write)[vapply(data_for_write, inherits, logical(1), "POSIXct")]
+  for (col_name in timestamp_cols) {
+    data_for_write[[col_name]] <- pg_timestamp_text(data_for_write[[col_name]])
+  }
+
+  # Column names are quoted throughout, so mixed-case and reserved names work
+  quote_col <- function(col) as.character(DBI::dbQuoteIdentifier(con, col))
+  cast_col <- function(col, prefix = "") {
+    quoted <- paste0(prefix, quote_col(col))
+    if (col %in% timestamp_cols) {
+      paste0(quoted, "::timestamptz")
+    } else if (col %in% array_cols) {
+      # Array-Typ: z.B. _int8 -> bigint[], _int4 -> integer[], _text -> text[]
+      paste0(quoted, "::", sub("^_", "", col_types$udt_name[col_types$column_name == col][1]), "[]")
+    } else {
+      quoted
     }
   }
 
@@ -163,29 +224,12 @@ postgres_upsert_data <- function(con, schema, table, data,
                        sample.int(999999, 1))
   DBI::dbWriteTable(con, temp_table, data_for_write, temporary = TRUE, overwrite = TRUE)
 
-  # Spaltentypen der Zieltabelle abfragen für Array-Casts
-  type_query <- glue::glue("
-    SELECT column_name, data_type, udt_name
-    FROM information_schema.columns
-    WHERE table_schema = '{schema}' AND table_name = '{table}'
-  ")
-  col_types <- DBI::dbGetQuery(con, type_query)
-
-  # SELECT-Spalten mit Casts für Array-Typen erstellen
-  select_cols <- sapply(colnames_data, function(col) {
-    col_info <- col_types[col_types$column_name == col, ]
-    if (nrow(col_info) > 0 && col_info$data_type == "ARRAY") {
-      # Array-Typ: z.B. _int8 -> bigint[], _int4 -> integer[], _text -> text[]
-      array_type <- sub("^_", "", col_info$udt_name)
-      paste0(col, "::", array_type, "[]")
-    } else {
-      col
-    }
-  })
+  # SELECT-Spalten mit Casts für Array- und Zeitstempel-Typen erstellen
+  select_cols <- vapply(colnames_data, cast_col, character(1), USE.NAMES = FALSE)
 
   # Update-Klausel erstellen
   update_clause <- if (length(update_cols) > 0) {
-    paste0(update_cols, " = EXCLUDED.", update_cols, collapse = ",\n  ")
+    paste0(quote_col(update_cols), " = EXCLUDED.", quote_col(update_cols), collapse = ",\n  ")
   } else {
     ""
   }
@@ -198,18 +242,26 @@ postgres_upsert_data <- function(con, schema, table, data,
     "DO NOTHING"
   }
 
+  # The rows this call inserted or updated, if they are to be returned (DO NOTHING rows are not)
+  returning_clause <- if (!is.null(returning_cols)) {
+    paste("RETURNING", paste(quote_col(returning_cols), collapse = ", "))
+  } else {
+    ""
+  }
+
   # Die endgültige SQL-Abfrage zusammenstellen
   query <- glue::glue("
-    INSERT INTO {full_table} ({paste(colnames_data, collapse = ', ')})
+    INSERT INTO {full_table} ({paste(quote_col(colnames_data), collapse = ', ')})
     SELECT {paste(select_cols, collapse = ', ')}
     FROM {DBI::dbQuoteIdentifier(con, temp_table)}
-    ON CONFLICT ({paste(match_cols, collapse = ', ')})
-    {conflict_action};
+    ON CONFLICT ({paste(quote_col(match_cols), collapse = ', ')})
+    {conflict_action}
+    {returning_clause};
   ")
 
   # Ausführen der Abfrage
-  tryCatch({
-    DBI::dbExecute(con, query)
+  returned_rows <- tryCatch({
+    if (is.null(returning_cols)) DBI::dbExecute(con, query) else DBI::dbGetQuery(con, query)
   }, error = function(e) {
     if (grepl("no unique or exclusion constraint matching the ON CONFLICT specification",
               e$message)) {
@@ -236,9 +288,9 @@ postgres_upsert_data <- function(con, schema, table, data,
     delete_data <- unique(data_for_write[match_cols])
     DBI::dbWriteTable(con, temp_table, delete_data, temporary = TRUE, overwrite = TRUE)
 
-    # Bedingung für den JOIN bauen
+    # Bedingung für den JOIN bauen (timestamps cast back, as in the INSERT)
     join_condition <- paste(
-      sprintf("t.%s = temp.%s", match_cols, match_cols),
+      paste0("t.", quote_col(match_cols), " = ", vapply(match_cols, cast_col, character(1), prefix = "temp.")),
       collapse = " AND "
     )
 
@@ -254,20 +306,67 @@ postgres_upsert_data <- function(con, schema, table, data,
     DBI::dbExecute(con, delete_query)
   }
 
-  # Rückgabe-Abfrage nach match_cols (optional)
+  # The rows of this call, from the INSERT's RETURNING
   if (!is.null(returning_cols)) {
-
-    # SQL-Query ohne WHERE-Klausel
-    select_query <- glue::glue("
-      SELECT {paste(returning_cols, collapse = ', ')}
-      FROM {full_table};
-    ")
-
-    return(DBI::dbGetQuery(con, select_query))
+    return(returned_rows)
   }
 
   # Das Ergebnis (die zurückgegebenen Spalten) zurückgeben
   return(invisible(NULL))
+}
+
+#' Format one element of a list column as a PostgreSQL array literal
+#'
+#' Every element is quoted, with `"` and `\` escaped, so a comma stays inside its element; NA becomes NULL.
+#' Numbers are written without scientific notation, so 1e5 arrives as 100000.
+#'
+#' @param x One element of a list column: a vector, NULL or empty.
+#' @return One string such as `{"a,b","c",NULL}`, or NA for NULL and empty vectors.
+#' @noRd
+pg_array_literal <- function(x) {
+  # ---- start ---- #
+  if (is.null(x) || length(x) == 0) {
+    return(NA_character_)
+  }
+  elements <- vapply(seq_along(x), function(i) {
+    value <- x[i]
+    if (is.na(value)) {
+      return("NULL")
+    }
+    text <- if (inherits(value, "integer64")) {
+      as.character(value)
+    } else if (is.numeric(value)) {
+      format(value, scientific = FALSE, trim = TRUE, digits = 15)
+    } else {
+      as.character(value)
+    }
+    paste0("\"", gsub("([\"\\\\])", "\\\\\\1", text), "\"")
+  }, character(1))
+  paste0("{", paste(elements, collapse = ","), "}")
+}
+
+#' Format POSIXct values as UTC text with microseconds
+#'
+#' Rounds to the nearest microsecond; format() with %OS6 would truncate, and .238 is stored as .2379999.
+#'
+#' @param x A POSIXct vector.
+#' @return A character vector such as "2024-01-01 10:00:00.238000+00", NA where x is NA.
+#' @noRd
+pg_timestamp_text <- function(x) {
+  # ---- start ---- #
+  seconds <- as.numeric(x)
+  whole <- floor(seconds)
+  micro <- round((seconds - whole) * 1e6)
+  # .9999996 rounds up to the next second
+  whole <- whole + (micro == 1e6)
+  micro[micro == 1e6] <- 0
+  text <- paste0(
+    format(as.POSIXct(whole, origin = "1970-01-01", tz = "UTC"), "%Y-%m-%d %H:%M:%S", tz = "UTC"),
+    sprintf(".%06d", as.integer(micro)),
+    "+00"
+  )
+  text[is.na(seconds)] <- NA_character_
+  text
 }
 
 
@@ -307,10 +406,11 @@ postgres_upsert_data <- function(con, schema, table, data,
 #' @export
 postgres_add_metadata <- function(con, key, value, is_new = FALSE) {
   # Check if metadata already exists (if is_new is TRUE)
+  # key and value go in as quoted literals: an apostrophe stays text and NA becomes NULL
   if (is_new) {
-    check_query <- sprintf("
-      SELECT COUNT(*) FROM raw.metadata_jobs_and_datafiles WHERE key = '%s';
-    ", key)
+    check_query <- glue::glue_sql("
+      SELECT COUNT(*) FROM raw.metadata_jobs_and_datafiles WHERE key = {key};
+    ", .con = con)
     count_result <- DBI::dbGetQuery(con, check_query)
 
     if (count_result$count > 0) {
@@ -320,12 +420,12 @@ postgres_add_metadata <- function(con, key, value, is_new = FALSE) {
   }
 
   # Perform the insert or update operation
-  query <- sprintf("
+  query <- glue::glue_sql("
     INSERT INTO raw.metadata_jobs_and_datafiles (key, value)
-    VALUES ('%s', '%s')
+    VALUES ({key}, {value})
     ON CONFLICT (key)
     DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
-  ", key, value)
+  ", .con = con)
 
   DBI::dbExecute(con, query)
   message(sprintf("Metadata for key '%s' has been successfully added/updated.", key))
@@ -656,9 +756,10 @@ postgres_log_data_selection <- function(con, original_input, success = TRUE, err
 #' @return Das Ergebnis von `dplyr::collect(tbl)`, typischerweise ein Data Frame.
 #'
 #' @details
-#' Die Funktion ermittelt Tabellen-Namen aus `tbl$lazy_query` über eine rekursive Suche.
-#' Diese Namen werden in eine Protokolltabelle geschrieben.
-#' Bei Fehlern wird dies ebenfalls protokolliert und der Fehler erneut geworfen.
+#' The function takes the table names from the whole query tree in `tbl$lazy_query`: the table of a plain
+#' query, both sides of a join or union, and the tables inside subqueries. It writes one log row per table.
+#' When the query fails, the tables are logged with `success = FALSE` and the error is raised again.
+#' When the logging itself fails, the function warns and still returns the result, or raises the query's own error.
 #'
 #' @examples
 #' \dontrun{
@@ -668,38 +769,31 @@ postgres_log_data_selection <- function(con, original_input, success = TRUE, err
 #'
 #' @export
 collect_and_log <- function(tbl, con = get("con", envir = globalenv())) {
-  tryCatch({
-    # Run the query
-    result <- dplyr::collect(tbl)
+  # The tables are named before the query runs; a query whose tables cannot be named is still collected
+  table_names <- tryCatch(extract_all_table_names(tbl$lazy_query), error = function(e) character())
 
-    table_names <- suppressWarnings(extract_all_table_names(tbl$lazy_query))
+  # Logging has its own tryCatch: a failed log line neither loses a collected result nor hides a query error
+  log_tables <- function(success, error_message = NA_character_) {
+    tryCatch({
+      for (tbl_name in unique(table_names)) {
+        Billomatics::postgres_log_data_selection(
+          con = con,
+          original_input = tbl_name,
+          success = success,
+          error_message = error_message
+        )
+      }
+    }, error = function(e) {
+      warning("collect_and_log could not log the tables it read: ", conditionMessage(e), call. = FALSE)
+    })
+  }
 
-    # Log each table
-    for (tbl_name in unique(table_names)) {
-      Billomatics::postgres_log_data_selection(
-        con = con,
-        original_input = tbl_name,
-        success = TRUE
-      )
-    }
-
-    return(result)
-
-  }, error = function(e) {
-    # Attempt to extract table names from lazy_query$table_names if it exists
-    table_names <- suppressWarnings(extract_all_table_names(tbl$lazy_query))
-
-    for (tbl_name in unique(table_names)) {
-      Billomatics::postgres_log_data_selection(
-        con = con,
-        original_input = tbl_name,
-        success = FALSE,
-        error_message = conditionMessage(e)
-      )
-    }
-
+  result <- tryCatch(dplyr::collect(tbl), error = function(e) {
+    log_tables(success = FALSE, error_message = conditionMessage(e))
     stop(e)
   })
+  log_tables(success = TRUE)
+  result
 }
 
 ################################################################################-
@@ -707,20 +801,30 @@ collect_and_log <- function(tbl, con = get("con", envir = globalenv())) {
 
 #' Extract All Table Names from a Lazy Query Object
 #'
-#' Rekursiv alle Tabellen-Namen aus einem `lazy_query`-Objekt extrahieren.
+#' Walks the whole query tree and returns the table of every base query in it: of a plain table, of each side of
+#' a join or union, and of the tables inside a subquery.
 #'
 #' @param x Das `lazy_query`-Objekt eines `tbl`.
-#' @return Ein Character-Vektor mit eindeutigen Tabellennamen.
+#' @return Ein Character-Vektor mit eindeutigen Tabellennamen, in the order they appear in the query.
 #'
 #' @keywords internal
 extract_all_table_names <- function(x) {
-  result <- recursive_search(x)
-
-  if (length(result) == 0) {
-    return(as.character(x$x))
-  } else {
-    # Each element is a join's table_names: `name` holds the tables, a subquery's name is "".
-    table_names <- unlist(lapply(result, function(join_tables) as.character(join_tables$name)), use.names = FALSE)
-    return(setdiff(table_names, ""))
+  # ---- start ---- #
+  if (inherits(x, "lazy_base_remote_query")) {
+    return(as.character(unclass(x$x)))
   }
+  # A tbl_lazy() without a database keeps its table name in `name`
+  if (inherits(x, "lazy_base_local_query")) {
+    return(if (is.null(x$name)) character() else as.character(unclass(x$name)))
+  }
+  # A union keeps its other side as a whole tbl
+  if (inherits(x, "tbl_lazy")) {
+    return(extract_all_table_names(x$lazy_query))
+  }
+  # Data frames are walked too: a join keeps its tables in the list column joins$table.
+  # unclass(), as unname() would call dbplyr's dimnames() method
+  if (!is.list(x)) {
+    return(character())
+  }
+  unique(unlist(lapply(unclass(x), extract_all_table_names), use.names = FALSE))
 }
