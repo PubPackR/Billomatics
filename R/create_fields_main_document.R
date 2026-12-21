@@ -16,8 +16,9 @@ get_alternative_debitor <- function(Information_bill_df) {
                   names_from = key) %>%
       mutate(Debitor = as.numeric(Debitor))
   } else {
+    # document_id is character, as in the branch above, so the join on it works
     tibble(Debitor = as.numeric(NA),
-           document_id = as.numeric(NA))
+           document_id = NA_character_)
   }
 }
 
@@ -44,8 +45,9 @@ get_deviating_invoice_recipient <- function(Information_bill_df) {
                   names_from = key) %>%
       mutate(!!recipient_col := as.numeric(.data[[recipient_col]]))
   } else {
+    # document_id is character, as in the branch above, so the join on it works
     tibble(!!recipient_col := as.numeric(NA),
-           document_id = as.numeric(NA))
+           document_id = NA_character_)
   }
 }
 

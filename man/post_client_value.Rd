@@ -6,8 +6,8 @@
 \usage{
 post_client_value(
   property_id = 18444,
-  client_db = df,
-  client_ids = list_of_ids,
+  client_db,
+  client_ids,
   billomatApiKey = billomatApiKey,
   billomatID = billomatID,
   value2post = "debitor_jp5",

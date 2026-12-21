@@ -9,7 +9,7 @@ get_all_client_properties(
   billomatApiKey = billomatApiKey,
   billomatID = billomatID,
   billomatDB = billomatDB,
-  encryption_key_db = encryption_db
+  encryption_key_db
 )
 }
 \arguments{
@@ -19,7 +19,7 @@ get_all_client_properties(
 
 \item{billomatID}{please provide your billomat ID here}
 
-\item{billomatDB}{the connection to the local billomat db}
+\item{billomatDB}{the connection to the local billomat db; the table is written into it and it stays open}
 
 \item{encryption_key_db}{the key the entries are encrypted with}
 }

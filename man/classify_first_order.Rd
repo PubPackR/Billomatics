@@ -28,4 +28,8 @@ current \code{order_date} is greater than 24 months (indicating no revenue
 in the preceding 24 months).
 }
 Otherwise, it is classified as follow-up order (FALSE).
+
+A contract is one confirmation. When its rows have different \code{service_end} dates (one row per
+position or month), the latest one counts. Contracts of a client ordered on the same day are taken in the
+order of their \code{confirmation_number}. The result therefore does not depend on the order of the rows.
 }

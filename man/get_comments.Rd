@@ -20,6 +20,10 @@ get_comments(
 
 \item{billomatID}{please provide your billomat ID here}
 }
+\value{
+a tibble with one row per comment; a document without comments adds no row. Stops when Billomat answers
+a call with a status other than 200.
+}
 \description{
 this function pulls all the comments for a list of given ids and endpoint
 }

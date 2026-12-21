@@ -8,8 +8,8 @@ set_status_endpoint(
   df,
   endpoint = "confirmations",
   status_to_set,
-  billomat_api_key = billomatApiKey,
-  billomat_id = billomatID
+  billomat_api_key,
+  billomat_id
 )
 }
 \arguments{
@@ -17,8 +17,8 @@ set_status_endpoint(
 
 \item{endpoint}{the endpoint of the documents, e.g. "confirmations" or "invoices"}
 
-\item{status_to_set}{a vector to set to either for confirmations: "clear"|"unclear"|"cancel"|"uncancel"
-for the invoice: "complete"}
+\item{status_to_set}{one of "complete" (needs template_id), "clear" or "delete". The function stops before
+any request for another status.}
 
 \item{billomat_api_key}{the billomat Api key}
 

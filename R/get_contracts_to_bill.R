@@ -105,8 +105,9 @@ get_confirmations_2_bill <- function(df_reale_starts,
   df_confirmations <- df_confirmations %>%
     dplyr::filter(!id %in% df_invoices$confirmation_id) %>%
 
-    # remove all confirmations that include CPC positions
-    dplyr::filter(!id %in% cpc_confirmations$id) %>%
+    # remove all confirmations that include CPC positions. cpc_confirmations holds items:
+    # their id is the item's, confirmation_id the confirmation's (as in billomat-sap-export's copy)
+    dplyr::filter(!id %in% cpc_confirmations$confirmation_id) %>%
 
     # remove all confirmations that are split
     dplyr::filter(!confirmation_number %in% split_bills$confirmation_number)

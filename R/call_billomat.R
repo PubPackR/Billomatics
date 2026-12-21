@@ -298,7 +298,7 @@ fetch_all_entries <- function(billomatID, content, billomatApiKey, per_page = 10
   # get the header to see the max pages
 
   req <- httr2::request(paste0("https://", billomatID, ".billomat.net/api/")) %>%
-    httr2::req_headers(`X-BillomatApiKey` = keys$billomat[2]) %>%
+    httr2::req_headers(`X-BillomatApiKey` = billomatApiKey) %>%
     httr2::req_url_path_append(content)
   response <- req %>% httr2::req_perform()
   headers <- resp_headers(response)
@@ -412,7 +412,7 @@ retrieve_and_store_db <- function(content,
 #' @param content the name of the entry in an xml you are interested in
 #' @param billomatApiKey please provide your billomat Api key here
 #' @param billomatID please provide your billomat ID here
-#' @param billomatDB the local billomat db
+#' @param billomatDB DBI connection to the local billomat SQLite db; the tables are written into it
 #' @param encryption_key_db the key the entries are encrypted with
 #' @return the call returns a dataframe which contains the id of the entry and all information in one long df
 #' @export
@@ -438,8 +438,7 @@ download_all_tables <- function(content,
   # here I get the index of each table
   index_table <- which(tables %in% content)
 
-  billomatDB <- DBI::dbConnect(RSQLite::SQLite(), billomatDB_path)
-
+  # billomatDB is the caller's connection, as every caller passes it: it stays open
   for (table in index_table) {
     retrieve_and_store_db(tables[table],
                           billomatApiKey = billomatApiKey,
@@ -447,7 +446,6 @@ download_all_tables <- function(content,
                           billomatDB = billomatDB,
                           encryption_key_db = encryption_key_db)
   }
-  DBI::dbDisconnect(billomatDB)
 }
 
 
@@ -459,16 +457,22 @@ download_all_tables <- function(content,
 #'
 #' @param df a df with the ids of the documents in the column id; to complete them it also needs template_id
 #' @param endpoint the endpoint of the documents, e.g. "confirmations" or "invoices"
-#' @param status_to_set a vector to set to either for confirmations: "clear"|"unclear"|"cancel"|"uncancel"
-#' for the invoice: "complete"
+#' @param status_to_set one of "complete" (needs template_id), "clear" or "delete". The function stops before
+#'   any request for another status.
 #' @param billomat_api_key the billomat Api key
 #' @param billomat_id the billomat ID
 #' @export
 set_status_endpoint <- function(df,
                                 endpoint = "confirmations",
                                 status_to_set,
-                                billomat_api_key = billomatApiKey,
-                                billomat_id = billomatID) {
+                                billomat_api_key,
+                                billomat_id) {
+  supported_statuses <- c("complete", "clear", "delete")
+  if (length(status_to_set) != 1 || !status_to_set %in% supported_statuses) {
+    stop("status_to_set must be one of ", paste(supported_statuses, collapse = ", "),
+         ", not ", paste(status_to_set, collapse = ", "))
+  }
+
   i <- 1
   ids <- unique(df$id)
 
@@ -487,9 +491,11 @@ set_status_endpoint <- function(df,
                 "Content-Type" = "application/xml")
 
     if (status_to_set == "complete") {
+      # The template of this document: ids is unique(df$id), so the loop counter
+      # does not point at this document's row when df repeats an id
       body <- list(
         complete = list(
-          template_id = structure(list(df$template_id[i]))
+          template_id = structure(list(df$template_id[match(id, df$id)]))
         )
       ) %>%
         xml2::as_xml_document(.) %>%
@@ -512,8 +518,6 @@ set_status_endpoint <- function(df,
       response <- httr::DELETE(url = api_endpoint,
                                httr::add_headers(header),
                                httr::accept("application/xml"))
-    } else {
-      print("unknown status to set.")
     }
 
 
@@ -668,6 +672,8 @@ create_new_database <- function(billomatDB, content, data_db, keys_db) {
 #' @param endpoint is the name of the endpoint
 #' @param billomatApiKey please provide your billomat Api key here
 #' @param billomatID please provide your billomat ID here
+#' @return a tibble with one row per comment; a document without comments adds no row. Stops when Billomat answers
+#'   a call with a status other than 200.
 #' @export
 get_comments <- function(ids,
                          endpoint = "confirmation",
@@ -689,8 +695,10 @@ get_comments <- function(ids,
         billomatApiKey
       )
     )
+    # Stop on a failed call: its body is an error, not comments. The message leaves
+    # out the URL, which holds the API key
     if (response$status_code != 200) {
-      print(paste0("failed to get comment for ", id))
+      stop("Billomat answered HTTP ", response$status_code, " for the comments of ", endpoint, " ", id)
     }
 
     total <- length(ids)
@@ -700,6 +708,11 @@ get_comments <- function(ids,
 
     print(paste0("Getting comment:", i, " of ", total))
     i <- i + 1
+
+    # A document without comments has an empty root; it adds no rows
+    if (length(data_xml[[1]]) == 0) {
+      next
+    }
 
     endpoint_comment <- paste0(endpoint, "-comments")
     # create a tibble from the list that contains the field names
@@ -789,14 +802,14 @@ create_entries_for_all_pages <- function(data) {
 #' @param content the name of the tables you are interested in, this is one string
 #' @param billomatApiKey please provide your billomat Api key here
 #' @param billomatID please provide your billomat ID here
-#' @param billomatDB the connection to the local billomat db
+#' @param billomatDB the connection to the local billomat db; the table is written into it and it stays open
 #' @param encryption_key_db the key the entries are encrypted with
 #' @export
 get_all_client_properties <- function(content = "`client-property-values`",
                                       billomatApiKey = billomatApiKey,
                                       billomatID = billomatID,
                                       billomatDB = billomatDB,
-                                      encryption_key_db = encryption_db) {
+                                      encryption_key_db) {
   # Checked before the API calls and before the table is dropped.
   billomatics_require("shinymanager", "the encrypted local Billomat database")
 
@@ -810,8 +823,6 @@ get_all_client_properties <- function(content = "`client-property-values`",
   # create a function to save the respective content
   content <- stringr::str_replace_all(pattern = c("-" = "_",
                                                   "`" = ""), string = content)
-  ## connect to the db
-  billomatDB <- DBI::dbConnect(RSQLite::SQLite(), billomatDB_path)
 
   # delete the table if it exists
   if (DBI::dbExistsTable(billomatDB, name = content)) {
@@ -820,7 +831,6 @@ get_all_client_properties <- function(content = "`client-property-values`",
 
   # write the new tables
   shinymanager::write_db_encrypt(conn = billomatDB, name =  content, value =  data_db, passphrase = encryption_key_db)
-  DBI::dbDisconnect(billomatDB)
 }
 
 ##### Post Values ------
@@ -838,17 +848,16 @@ get_all_client_properties <- function(content = "`client-property-values`",
 
 #' @export
 post_client_value <- function(property_id = 18444,
-                              client_db = df,
-                              client_ids = list_of_ids,
+                              client_db,
+                              client_ids,
                               billomatApiKey = billomatApiKey,
                               billomatID = billomatID,
                               value2post = "debitor_jp5",
                               endpoint = "client-property-values") {
   for (id in client_ids) {
-    # get the respective client_id from the loop and pass it to the table with client ID and debitornumber
-    post_value <- client_db %>%
-      dplyr::filter(id == .$client_id) %>%
-      dplyr::pull(get(value2post))
+    # get the respective client_id from the loop and pass it to the table with client ID and debitornumber.
+    # Base indexing: inside filter(), an id column of client_db would hide the loop's id
+    post_value <- client_db[[value2post]][which(client_db$client_id == id)]
 
 
 
@@ -922,7 +931,9 @@ post_resource <- function(billomat_id, billomat_api_key, resource, ...) {
   print(paste("Der Statuscode:", response[["status_code"]]))
 
   if (response[["status_code"]] != 201) {
-    print(content[["errors"]])
+    # Billomat's error text; unassigned, content is httr's function and [[ fails on it
+    response_content <- content(response)
+    print(response_content[["errors"]])
   }
 
   return(response)
@@ -1267,7 +1278,7 @@ post_all_invoice_items <- function(df_items,
     # iterate over all positions to create each individual invoice item
     for (item in seq_along(invoice_items$position)) {
       # item = 1
-      post_single_invoice_item(df = invoice_items[item, ],
+      post_single_invoice_item(df_items = invoice_items[item, ],
                                billomatApiKey,
                                billomatID)
 
@@ -1308,20 +1319,17 @@ post_complete_invoices <- function(billomatID,
     mutate(
       description = description,
       unit_price = as.numeric(total_net_unreduced) / as.numeric(quantity),
-      reduction = paste0(
-        round(
-          (as.numeric(total_net_unreduced) - as.numeric(total_net)) /
-            as.numeric(total_net_unreduced) * 100, 2
-        ),
-        "%"
-      ),
-      reduction = replace_na(reduction, "0%")
-    )
+      reduction_percent = (as.numeric(total_net_unreduced) - as.numeric(total_net)) /
+        as.numeric(total_net_unreduced) * 100,
+      # A 0 EUR item gives NaN, a missing total NA: both are sent as "0%", not "NaN%" or "NA%"
+      reduction = if_else(is.finite(reduction_percent), paste0(round(reduction_percent, 2), "%"), "0%")
+    ) %>%
+    select(-reduction_percent)
 
 
   post_all_invoice_items(df_items = invoice_confirmation_items,
                          billomatID = billomatID,
-                         billomatApiKey = keys$billomat[2])
+                         billomatApiKey = billomatApiKey)
 
   posted_invoice_ids
 }

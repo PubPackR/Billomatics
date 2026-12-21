@@ -53,3 +53,17 @@ testthat::test_that("create_invoice_recipient",{
 
 
 })
+
+testthat::test_that("the Debitor and recipient fallbacks join on a character document_id", {
+  # A batch in which no document has the key: both helpers take their fallback
+  info <- tibble::tibble(document_id = "1", key = "Kostenstelle", value = "100")
+  positions <- tibble::tibble(document_id = "1")
+
+  debitor <- get_alternative_debitor(info)
+  recipient <- get_deviating_invoice_recipient(info)
+
+  testthat::expect_type(debitor$document_id, "character")
+  testthat::expect_type(recipient$document_id, "character")
+  testthat::expect_no_error(dplyr::left_join(positions, debitor, by = "document_id"))
+  testthat::expect_no_error(dplyr::left_join(positions, recipient, by = "document_id"))
+})

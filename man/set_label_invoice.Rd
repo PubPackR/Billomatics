@@ -13,7 +13,8 @@ have are in sum equal to the contracts total net}
 \item{invoice_draft_df}{The df which should be processed to add the label check or remove the label check}
 }
 \value{
-The function returns the invoice_draft_df with the mutated label
+The function returns the invoice_draft_df with the mutated label: a checked invoice has "/ checked" once,
+also when its label is empty, and an unchecked invoice has none. Running it again changes no label.
 }
 \description{
 set_label_invoice
