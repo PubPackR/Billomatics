@@ -4,40 +4,59 @@
 #'
 #' This function creates a random password of a specified length using lowercase
 #' letters, uppercase letters, numbers, and special characters, ensuring at
-#' least one character from each set.
+#' least one character from each set. The characters come from a cryptographic
+#' random source (`openssl::rand_bytes()`), so `set.seed()` does not make them reproducible.
 
-#' @param length the length of the password you want to generate
+#' @param length the length of the password you want to generate, at least 4
 #' @return a password including lower and upper case letters, numbers and special characters
 
 #' @export
 generate_password <- function(length = 10) {
+  if (length(length) != 1 || is.na(length) || length < 4) {
+    stop("generate_password needs a length of at least 4: one character of each of the four sets.")
+  }
 
   # Define the character sets
-  lowercase <- sample(setdiff(letters, c("i", "j", "o")), length, replace = TRUE)
-  uppercase <- sample(setdiff(LETTERS, c("I", "J", "O")), length, replace = TRUE)
-  numbers <- sample(1:9, length, replace = TRUE)
-  special_characters <- sample(
-    c("!", "@", "#", "$", "%", "&", "*", "(", ")", "-", "_", "=", "+", "|", "<", ">", "?", "/"),
-    length, replace = TRUE
+  character_sets <- list(
+    lowercase = setdiff(letters, c("i", "j", "o")),
+    uppercase = setdiff(LETTERS, c("I", "J", "O")),
+    numbers = as.character(1:9),
+    special_characters = c("!", "@", "#", "$", "%", "&", "*", "(", ")", "-", "_", "=", "+", "|", "<", ">", "?", "/")
+  )
+  all_characters <- unlist(character_sets, use.names = FALSE)
+
+  # One character of each set, the rest from all of them
+  password <- c(
+    vapply(character_sets, function(set) set[secure_random_index(length(set), 1)], character(1)),
+    all_characters[secure_random_index(length(all_characters), length - length(character_sets))]
   )
 
-  # Combine the character sets
-  all_characters <- c(lowercase, uppercase, numbers, special_characters)
-
-  # Shuffle and select the required length
-  password <- sample(all_characters, length, replace = FALSE)
-
-  # Ensure the password contains at least one character from each set
-  password[1] <- sample(setdiff(letters, c("i", "j", "o")), 1)
-  password[2] <- sample(setdiff(LETTERS, c("I", "J", "O")), 1)
-  password[3] <- sample(1:9, 1)
-  password[4] <- sample(c("!", "@", "#", "$", "%", "&", "*", "(", ")", "-", "_", "=", "+", "|", "<", ">", "?", "/"), 1)
-
-  # Shuffle the password to randomize it again
-  password <- sample(password, length)
+  # Shuffle (Fisher-Yates), so the four guaranteed characters are not always in front
+  for (i in rev(seq_along(password))[-length(password)]) {
+    j <- secure_random_index(i, 1)
+    password[c(i, j)] <- password[c(j, i)]
+  }
 
   # Return the password as a single string
   return(paste(password, collapse = ""))
+}
+
+#' Uniform random indices from a cryptographic source (internal)
+#'
+#' @param n Size of the range 1..n, at most 256.
+#' @param size Number of indices.
+#' @return An integer vector of `size` indices in 1..n.
+#' @noRd
+secure_random_index <- function(n, size) {
+  # ---- start ---- #
+  indices <- integer()
+  # Bytes at or above the last multiple of n are dropped, so every index is equally likely
+  limit <- 256L - 256L %% n
+  while (length(indices) < size) {
+    bytes <- as.integer(openssl::rand_bytes(2 * size))
+    indices <- c(indices, bytes[bytes < limit] %% n + 1L)
+  }
+  indices[seq_len(size)]
 }
 
 #' save_downloadable_excel
@@ -147,38 +166,27 @@ save_downloadable_excel <- function(data, billomat_key, file_name, dashboard_nr_
 replace_internal_ids_with_external <- function(internal_table, internal_id_column, id_mapping_table,
                                                external_id_column, new_column_name = internal_id_column) {
 
+  # The mapping's external ids get a name of their own, so a column of internal_table with the same
+  # name (internal_id_column itself included) does not clash with them in the join
+  external_id <- "..billomatics_external_id"
   id_mapping_prepared <- id_mapping_table %>%
-    dplyr::select(id, !!dplyr::sym(external_id_column))
+    dplyr::select(id, !!external_id := !!dplyr::sym(external_id_column))
 
   join_by_args <- stats::setNames("id", internal_id_column)
 
   joined_table <- internal_table %>%
     dplyr::left_join(id_mapping_prepared, by = join_by_args)
 
-  # Handles potential `.y` suffix if external_id_column is also present in internal_table
-  # and if it was the same as internal_id_column after the join.
-  # This part of the logic implies a specific column naming conflict resolution after left_join.
-  if (internal_id_column == external_id_column) {
-    external_id_column <- paste0(external_id_column, ".y")
-  }
-
   if (new_column_name == internal_id_column) {
     final_table <- joined_table %>%
       dplyr::mutate(
-        !!dplyr::sym(internal_id_column) := !!dplyr::sym(external_id_column)
+        !!dplyr::sym(internal_id_column) := .data[[external_id]]
       ) %>%
-      dplyr::select(-!!dplyr::sym(external_id_column))
+      dplyr::select(-dplyr::all_of(external_id))
   } else {
     final_table <- joined_table %>%
-      dplyr::mutate(!!dplyr::sym(new_column_name) := !!dplyr::sym(external_id_column)) %>%
-      dplyr::select(-!!dplyr::sym(internal_id_column))
-
-    # This conditional removal ensures that the original external_id_column (which came from the join)
-    # is removed if the new_column_name is different from it, preventing redundant columns.
-    if (new_column_name != external_id_column) {
-      final_table <- final_table %>%
-        dplyr::select(-!!dplyr::sym(external_id_column))
-    }
+      dplyr::mutate(!!dplyr::sym(new_column_name) := .data[[external_id]]) %>%
+      dplyr::select(-dplyr::all_of(c(internal_id_column, external_id)))
   }
 
   return(final_table)
@@ -246,8 +254,10 @@ replace_internal_ids_with_external <- function(internal_table, internal_id_colum
 replace_external_ids_with_internal <- function(external_table, external_id_column, id_mapping_table,
                                                external_id_column_mapping, new_column_name = external_id_column) {
 
+  # The mapping's id gets a name of its own, so an `id` column of external_table does not clash with it
+  internal_id <- "..billomatics_internal_id"
   id_mapping_prepared <- id_mapping_table %>%
-    dplyr::select(id, !!dplyr::sym(external_id_column_mapping))
+    dplyr::select(!!internal_id := id, !!dplyr::sym(external_id_column_mapping))
 
   # Join by column with same name in both
   join_by_args <- stats::setNames(external_id_column_mapping, external_id_column)
@@ -258,13 +268,13 @@ replace_external_ids_with_internal <- function(external_table, external_id_colum
   if (new_column_name == external_id_column) {
     final_table <- joined_table %>%
       dplyr::mutate(
-        !!dplyr::sym(external_id_column) := id
+        !!dplyr::sym(external_id_column) := .data[[internal_id]]
       ) %>%
-      dplyr::select(-id)
+      dplyr::select(-dplyr::all_of(internal_id))
   } else {
     final_table <- joined_table %>%
-      dplyr::mutate(!!dplyr::sym(new_column_name) := id) %>%
-      dplyr::select(-!!dplyr::sym(external_id_column), -id)
+      dplyr::mutate(!!dplyr::sym(new_column_name) := .data[[internal_id]]) %>%
+      dplyr::select(-dplyr::all_of(c(external_id_column, internal_id)))
   }
 
   return(final_table)
@@ -330,13 +340,15 @@ save_downloadable_excel_2 <- function(data,
     stop("data must be either a data.frame or an openxlsx2 wbWorkbook object")
   }
 
-  # Save Excel file and encrypt with msoc
-  openxlsx2::wb_save(wb, file = xlsx_path)
-
+  # Save the Excel file to a temp file and encrypt it into the download folder,
+  # so an unencrypted copy never reaches the folder, even when the encryption fails
   if (!requireNamespace("msoc", quietly = TRUE)) {
     stop("Package 'msoc' is required for Excel encryption but is not installed. Install with: install.packages('msoc')")
   }
-  msoc::encrypt(xlsx_path, xlsx_path, pass = billomat_key)
+  plain_path <- tempfile(fileext = ".xlsx")
+  on.exit(unlink(plain_path), add = TRUE)
+  openxlsx2::wb_save(wb, file = plain_path)
+  msoc::encrypt(plain_path, xlsx_path, pass = billomat_key)
 
   # Create and save YAML metadata
   metadata <- list(

@@ -109,21 +109,71 @@ test_that("Provider liefert Token, persistiert Rotation und cached im Prozess", 
     "rt-2")
 })
 
-test_that("Antwort ohne neues Refresh-Token laesst Store unveraendert", {
+test_that("a response without a new refresh token keeps the token and moves last_refreshed_at", {
   withr::defer(Billomatics:::msgraph_sp_provider_cache_clear())
   store_path <- file.path(withr::local_tempdir(), "store.txt")
-  write_test_store(store_path)
+  write_test_store(store_path, last_refreshed_at = "2026-01-01T00:00:00Z")
   testthat::local_mocked_bindings(
     msgraph_sp_refresh = function(...) {
       list(access_token = "at-1", expires_in = 3599)
     }
   )
   provider <- Billomatics::msgraph_sharepoint_token_provider(make_test_auth(store_path))
-  provider()
-  expect_equal(
-    Billomatics:::msgraph_sp_store_read(store_path, "test-store-key")$refresh_token,
-    "rt-1")
-  expect_false(file.exists(paste0(store_path, ".bak")))
+  suppressWarnings(provider())
+  store <- Billomatics:::msgraph_sp_store_read(store_path, "test-store-key")
+  expect_equal(store$refresh_token, "rt-1")
+  days_since_refresh <- as.numeric(Sys.Date() - as.Date(substr(store$last_refreshed_at, 1, 10)))
+  expect_lte(abs(days_since_refresh), 1)
+})
+
+test_that("a refresh without a new token keeps a token another process wrote in the meantime", {
+  withr::defer(Billomatics:::msgraph_sp_provider_cache_clear())
+  store_path <- file.path(withr::local_tempdir(), "store.txt")
+  write_test_store(store_path)
+  testthat::local_mocked_bindings(
+    msgraph_sp_refresh = function(...) {
+      write_test_store(store_path, refresh_token = "rt-from-other-process")
+      list(access_token = "at-1", expires_in = 3599)
+    }
+  )
+  Billomatics::msgraph_sharepoint_token_provider(make_test_auth(store_path))()
+  expect_equal(Billomatics:::msgraph_sp_store_read(store_path, "test-store-key")$refresh_token,
+               "rt-from-other-process")
+})
+
+test_that("only the first refresh after a long pause warns about inactivity", {
+  withr::defer(Billomatics:::msgraph_sp_provider_cache_clear())
+  store_path <- file.path(withr::local_tempdir(), "store.txt")
+  write_test_store(store_path, last_refreshed_at = "2026-01-01T00:00:00Z")
+  testthat::local_mocked_bindings(
+    msgraph_sp_refresh = function(...) list(access_token = "at-1", expires_in = 3599)
+  )
+  provider <- Billomatics::msgraph_sharepoint_token_provider(make_test_auth(store_path))
+  expect_warning(provider(force_refresh = TRUE), "Tage")
+  expect_no_warning(provider(force_refresh = TRUE))
+})
+
+test_that("a store write leaves no temp file behind", {
+  folder <- withr::local_tempdir()
+  store_path <- file.path(folder, "store.txt")
+  write_test_store(store_path)
+  write_test_store(store_path, refresh_token = "rt-2")
+  expect_setequal(list.files(folder), c("store.txt", "store.txt.bak"))
+})
+
+test_that("a failed store replacement keeps the current store and the new one", {
+  folder <- withr::local_tempdir()
+  store_path <- file.path(folder, "store.txt")
+  write_test_store(store_path)
+  store_write <- Billomatics:::msgraph_sp_store_write
+  mockery::stub(store_write, "file.rename", function(...) FALSE)
+  mockery::stub(store_write, "file.copy", function(...) FALSE)
+
+  expect_error(store_write(store_path, "test-store-key", list(refresh_token = "rt-2")), "kept in")
+  expect_equal(Billomatics:::msgraph_sp_store_read(store_path, "test-store-key")$refresh_token, "rt-1")
+  kept <- list.files(folder, pattern = "\\.tmp$", full.names = TRUE)
+  expect_length(kept, 1)
+  expect_equal(Billomatics:::msgraph_sp_store_read(kept, "test-store-key")$refresh_token, "rt-2")
 })
 
 test_that("Inaktivitaet > warn_inactive_days warnt", {

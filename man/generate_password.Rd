@@ -7,7 +7,7 @@
 generate_password(length = 10)
 }
 \arguments{
-\item{length}{the length of the password you want to generate}
+\item{length}{the length of the password you want to generate, at least 4}
 }
 \value{
 a password including lower and upper case letters, numbers and special characters
@@ -15,5 +15,6 @@ a password including lower and upper case letters, numbers and special character
 \description{
 This function creates a random password of a specified length using lowercase
 letters, uppercase letters, numbers, and special characters, ensuring at
-least one character from each set.
+least one character from each set. The characters come from a cryptographic
+random source (\code{openssl::rand_bytes()}), so \code{set.seed()} does not make them reproducible.
 }
