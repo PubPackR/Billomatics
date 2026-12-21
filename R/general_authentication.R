@@ -448,7 +448,7 @@ authentication_postgresql <- function(args) {
 
   if (!gsm && billomatics_interactive() && is.null(billomatics_file_key(args))) {
     # Unchanged: production credentials are not needed for local development.
-    print("Postgres-Key wird lokal nicht ben\u00f6tigt")
+    print("Postgres-Key wird lokal nicht benötigt")
     return(c("Postgres-Credentials werden lokal nicht ben\u00f6tigt",
              "Postgres-Server-Info wird lokal nicht ben\u00f6tigt"))
   }
