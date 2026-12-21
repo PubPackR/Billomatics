@@ -12,11 +12,13 @@ aggregate_export_jp5 <- function(tmp_folder = "../../base-data/PMI/export/tmp/",
                                  output_folder = "../../base-data/PMI/export/") {
 
 
-  # iterate over all names and cbind them. A file whose name has no "_2<date>" part has no prefix and stays out
+  # iterate over all names and cbind them. A file whose name has no "_2<date>" part has no prefix and stays out.
+  # The prefix comes from the file name: cut from the whole path at its first "/tmp/", it took in the
+  # directories of a folder path that holds "/tmp/" twice, as under Linux's /tmp
   files <- list.files(tmp_folder, full.names = TRUE) %>%
     file.info() %>%
     dplyr::mutate(name = rownames(.),
-                  filename = stringr::str_extract(name, "(?<=/tmp/).*(?=_2)")) %>%
+                  filename = stringr::str_extract(basename(name), "^.*(?=_2)")) %>%
     dplyr::filter(!is.na(filename)) %>%
     dplyr::distinct(filename, .keep_all = TRUE)
 
