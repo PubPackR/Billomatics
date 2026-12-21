@@ -102,7 +102,7 @@ postgres_upsert_data <- function(con, schema, table, data,
 
   # Wenn 'data' keine Zeilen enthält, gibt es keine Änderungen
   if (nrow(data) == 0) {
-    message("Hinweis: 'data' enthält keine Zeilen – es wurden keine Änderungen vorgenommen.")
+    message("Hinweis: 'data' enth\u00e4lt keine Zeilen \u2013 es wurden keine \u00c4nderungen vorgenommen.")
     return(data)
   }
 
@@ -214,7 +214,8 @@ postgres_upsert_data <- function(con, schema, table, data,
     if (grepl("no unique or exclusion constraint matching the ON CONFLICT specification",
               e$message)) {
       stop(
-        "Fehler beim Upsert: Für die angegebenen 'match_cols' existiert kein UNIQUE- oder PRIMARY KEY-Constraint.\n",
+        "Fehler beim Upsert: F\u00fcr die angegebenen 'match_cols' existiert kein ",
+        "UNIQUE- oder PRIMARY KEY-Constraint.\n",
         glue::glue("  CREATE UNIQUE INDEX ON {schema}.{table}({paste(match_cols, collapse = ', ')});\n")
       )
     } else {

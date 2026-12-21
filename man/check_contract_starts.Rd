@@ -14,12 +14,12 @@ check_contract_starts(
 \arguments{
 \item{df_current_contracts}{The df with the contracts, each contract and product has on row}
 
+\item{df_reale_starts}{The df which contains the real running times, given the campaigns started}
+
 \item{this_period}{this should be a lubridate interval in which the period of starts is given}
 
 \item{planned_start}{when true it returns campaigns based on the contracted start date, when false for the real
 starting date}
-
-\item{reale_starts_df}{The df which contains the real running times, given the campaigns started}
 }
 \value{
 The function returns the all the contracts that started

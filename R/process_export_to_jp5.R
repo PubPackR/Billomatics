@@ -3,7 +3,7 @@
 #'
 #' The function compiles excel files in a given directory and returns a large excelfile
 #' @param tmp_folder the location where the temporary files are stored
-#' @param export_folder the location where the final combined file is stored
+#' @param output_folder the location where the final combined file is stored
 #'
 #' @return this fcuntion returns nothing, but has side effects.
 #'

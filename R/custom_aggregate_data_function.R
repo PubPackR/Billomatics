@@ -12,11 +12,11 @@
 #'   Studyflixs' products
 #' @param Start_Date Start date to start aggregating data in data.frame
 #' @param End_Date End date to end aggregating data in data.frame
-#' @param turn_2_wide boolean wether to plot data or show as table; TRUE: pivots table, use to show summary table;
+#' @param turn2wide boolean wether to plot data or show as table; TRUE: pivots table, use to show summary table;
 #'   FALSE: default, use to generate plot with aggregated data
 #' @param aggregate_function function to aggregate data by; Default is "sum"; the other possible aggregate_function is
 #'   "count"
-#' @param dependenet_variable column in df to apply aggregate_function to; Default is "MonthlyRevenue"
+#' @param dependent_variable column in df to apply aggregate_function to; Default is "MonthlyRevenue"
 #' @returns the aggregated data.frame indexed by months; if turn_2_wide = TRUE then Categories in columns and column
 #'   "Summe" is added to the right of the aggregated data.frame
 

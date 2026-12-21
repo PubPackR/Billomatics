@@ -15,8 +15,12 @@ get_db_2_wide_df(
 \arguments{
 \item{db_table_name}{the name of the table you are interested in}
 
+\item{billomatDB}{the path to the billomat db}
+
 \item{export_csv}{set to true if you want to export the wide df as a csv, in this case,
 you have to provide the path to the project}
+
+\item{encryption_key_db}{the key the entries are encrypted with}
 
 \item{path_for_export}{the path where you want to store the exported file - default is the working directory}
 }

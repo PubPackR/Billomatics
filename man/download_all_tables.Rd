@@ -15,6 +15,14 @@ download_all_tables(
 }
 \arguments{
 \item{content}{the name of the entry in an xml you are interested in}
+
+\item{billomatApiKey}{please provide your billomat Api key here}
+
+\item{billomatID}{please provide your billomat ID here}
+
+\item{billomatDB}{the local billomat db}
+
+\item{encryption_key_db}{the key the entries are encrypted with}
 }
 \value{
 the call returns a dataframe which contains the id of the entry and all information in one long df

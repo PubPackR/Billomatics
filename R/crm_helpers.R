@@ -60,7 +60,7 @@ filter_protected_leads <- function(df) {
 
   if (any(is_protected)) {
     message(sprintf(
-      "ℹ Skipping %d row(s) for protected test lead(s): %s",
+      "\u2139 Skipping %d row(s) for protected test lead(s): %s",
       sum(is_protected),
       paste(unique(df$attachable_id[is_protected]), collapse = ", ")
     ))
@@ -77,7 +77,7 @@ filter_protected_leads <- function(df) {
 validate_required_columns <- function(df, required_cols) {
   missing_cols <- setdiff(required_cols, names(df))
   if (length(missing_cols) > 0) {
-    stop(paste("❌ Missing required columns:", paste(missing_cols, collapse = ", ")))
+    stop(paste("\u274c Missing required columns:", paste(missing_cols, collapse = ", ")))
   }
 }
 
@@ -95,7 +95,7 @@ filter_by_field_and_action <- function(df, field_type_value, action_value) {
     filter(.data$action == action_value)
 
   if (nrow(df) == 0) {
-    warning("⚠️ No rows to process after filtering")
+    warning("\u26a0\ufe0f No rows to process after filtering")
     return(NULL)
   }
 
@@ -110,7 +110,7 @@ validate_attachable_id <- function(df) {
     filter(is.na(attachable_id) | attachable_id < 100000)
 
   if (nrow(invalid_ids) > 0) {
-    stop(paste0("❌ attachable_id must be at least 6 digits (>= 100000). ",
+    stop(paste0("\u274c attachable_id must be at least 6 digits (>= 100000). ",
                 "Found invalid IDs: ", paste(unique(invalid_ids$attachable_id), collapse = ", ")))
   }
 }
@@ -123,7 +123,7 @@ validate_attachable_type <- function(df) {
     filter(!attachable_type %in% c("people", "companies"))
 
   if (nrow(invalid_types) > 0) {
-    stop(paste0("❌ attachable_type must be 'people' or 'companies'. ",
+    stop(paste0("\u274c attachable_type must be 'people' or 'companies'. ",
                 "Found invalid types: ", paste(unique(invalid_types$attachable_type), collapse = ", ")))
   }
 }
@@ -136,7 +136,7 @@ validate_custom_fields_id <- function(df) {
     filter(is.na(custom_fields_id) | custom_fields_id <= 0)
 
   if (nrow(invalid_ids) > 0) {
-    stop(paste0("❌ custom_fields_id must be a positive number. ",
+    stop(paste0("\u274c custom_fields_id must be a positive number. ",
                 "Found invalid IDs at rows: ",
                 paste(which(is.na(df$custom_fields_id) | df$custom_fields_id <= 0), collapse = ", ")))
   }
@@ -150,7 +150,7 @@ validate_field_name <- function(df) {
     filter(is.na(field_name) | trimws(as.character(field_name)) == "")
 
   if (nrow(invalid_field_names) > 0) {
-    stop(paste0("❌ field_name (tag name) must not be empty or NA. ",
+    stop(paste0("\u274c field_name (tag name) must not be empty or NA. ",
                 "Found invalid values at rows: ",
                 paste(which(is.na(df$field_name) | trimws(as.character(df$field_name)) == ""), collapse = ", ")))
   }
@@ -164,7 +164,7 @@ validate_value <- function(df) {
     filter(is.na(value) | trimws(as.character(value)) == "")
 
   if (nrow(invalid_values) > 0) {
-    stop(paste0("❌ value must not be empty or NA. ",
+    stop(paste0("\u274c value must not be empty or NA. ",
                 "Found invalid values at rows: ",
                 paste(which(is.na(df$value) | trimws(as.character(df$value)) == ""), collapse = ", ")))
   }
@@ -176,11 +176,11 @@ validate_value <- function(df) {
 #' @keywords internal
 validate_not_empty <- function(df, column_name) {
   if (!column_name %in% names(df)) {
-    stop(paste0("❌ Column '", column_name, "' not found in dataframe"))
+    stop(paste0("\u274c Column '", column_name, "' not found in dataframe"))
   }
 
   if (any(is.na(df[[column_name]]) | df[[column_name]] == "")) {
-    stop(paste0("❌ ", column_name, " cannot be empty"))
+    stop(paste0("\u274c ", column_name, " cannot be empty"))
   }
 }
 
@@ -192,7 +192,7 @@ validate_atype <- function(df) {
     filter(is.na(atype) | trimws(as.character(atype)) == "")
 
   if (nrow(invalid_atypes) > 0) {
-    stop(paste0("❌ atype (contact detail type) must not be empty or NA. ",
+    stop(paste0("\u274c atype (contact detail type) must not be empty or NA. ",
                 "Found invalid values at rows: ",
                 paste(which(is.na(df$atype) | trimws(as.character(df$atype)) == ""), collapse = ", ")))
   }
@@ -232,7 +232,7 @@ map_country_to_code <- function(country_name) {
     "Deutschland" = "DE",
     "DE" = "DE",
 
-    "Österreich" = "AT",
+    "\u00d6sterreich" = "AT",
     "Oesterreich" = "AT",
     "AT" = "AT",
 
@@ -267,16 +267,16 @@ map_country_to_code <- function(country_name) {
     "Tschechien" = "CZ",
     "CZ" = "CZ",
 
-    "Vereinigtes Königreich" = "GB",
+    "Vereinigtes K\u00f6nigreich" = "GB",
     "Grossbritannien" = "GB",
-    "Großbritannien" = "GB",
+    "Gro\u00dfbritannien" = "GB",
     "GB" = "GB",
     "UK" = "GB",
 
     "Irland" = "IE",
     "IE" = "IE",
 
-    "Dänemark" = "DK",
+    "D\u00e4nemark" = "DK",
     "Daenemark" = "DK",
     "DK" = "DK",
 
@@ -315,7 +315,7 @@ map_country_to_code <- function(country_name) {
     "Russland" = "RU",
     "RU" = "RU",
 
-    "Türkei" = "TR",
+    "T\u00fcrkei" = "TR",
     "Tuerkei" = "TR",
     "TR" = "TR"
   )
@@ -332,7 +332,7 @@ map_country_to_code <- function(country_name) {
 map_state_to_code_de <- function(state_name) {
   state_mapping <- c(
     # German states
-    "Baden-Württemberg" = "BW",
+    "Baden-W\u00fcrttemberg" = "BW",
     "Baden-Wuerttemberg" = "BW",
     "BW" = "BW",
 
@@ -386,7 +386,7 @@ map_state_to_code_de <- function(state_name) {
     "Schleswig-Holstein" = "SH",
     "SH" = "SH",
 
-    "Thüringen" = "TH",
+    "Th\u00fcringen" = "TH",
     "Thueringen" = "TH",
     "Thuringia" = "TH",
     "TH" = "TH"
@@ -405,15 +405,15 @@ map_state_to_code_at <- function(state_name) {
   state_mapping <- c(
     # Austrian states (Bundesländer)
     "Burgenland" = "1",
-    "Kärnten" = "2",
+    "K\u00e4rnten" = "2",
     "Kaernten" = "2",
     "Carinthia" = "2",
 
-    "Niederösterreich" = "3",
+    "Nieder\u00f6sterreich" = "3",
     "Niederoesterreich" = "3",
     "Lower Austria" = "3",
 
-    "Oberösterreich" = "4",
+    "Ober\u00f6sterreich" = "4",
     "Oberoesterreich" = "4",
     "Upper Austria" = "4",
 
@@ -452,17 +452,17 @@ map_canton_to_code_ch <- function(canton_name) {
     "Berne" = "BE",
     "Fribourg" = "FR",
     "Freiburg" = "FR",
-    "Genève" = "GE",
+    "Gen\u00e8ve" = "GE",
     "Genf" = "GE",
     "Geneva" = "GE",
     "Glarus" = "GL",
-    "Graubünden" = "GR",
+    "Graub\u00fcnden" = "GR",
     "Graubuenden" = "GR",
     "Grisons" = "GR",
     "Jura" = "JU",
     "Luzern" = "LU",
     "Lucerne" = "LU",
-    "Neuchâtel" = "NE",
+    "Neuch\u00e2tel" = "NE",
     "Neuenburg" = "NE",
     "Nidwalden" = "NW",
     "Obwalden" = "OW",
@@ -480,7 +480,7 @@ map_canton_to_code_ch <- function(canton_name) {
     "Valais" = "VS",
     "Wallis" = "VS",
     "Zug" = "ZG",
-    "Zürich" = "ZH",
+    "Z\u00fcrich" = "ZH",
     "Zuerich" = "ZH",
     "Zurich" = "ZH"
   )
@@ -525,14 +525,14 @@ validate_positive_id <- function(df, id_column_name, id_label = NULL) {
   }
 
   if (!id_column_name %in% names(df)) {
-    stop(paste0("❌ Column '", id_column_name, "' not found in dataframe"))
+    stop(paste0("\u274c Column '", id_column_name, "' not found in dataframe"))
   }
 
   invalid_ids <- df %>%
     filter(is.na(.data[[id_column_name]]) | .data[[id_column_name]] <= 0)
 
   if (nrow(invalid_ids) > 0) {
-    stop(paste0("❌ ", id_label, " must be a positive number. ",
+    stop(paste0("\u274c ", id_label, " must be a positive number. ",
                 "Found invalid IDs at rows: ",
                 paste(which(is.na(df[[id_column_name]]) | df[[id_column_name]] <= 0), collapse = ", ")))
   }

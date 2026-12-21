@@ -47,7 +47,7 @@ get_crm_custom_fields <- function(headers, df) {
     response <- httr::GET(url, httr::add_headers(headers))
 
     if (httr::status_code(response) != 200) {
-      warning(paste0("⚠️ Failed to fetch custom fields for ", attachable_type, " ID ", attachable_id,
+      warning(paste0("\u26a0\ufe0f Failed to fetch custom fields for ", attachable_type, " ID ", attachable_id,
                      " - Status: ", httr::status_code(response)))
       next
     }
@@ -78,7 +78,7 @@ get_crm_custom_fields <- function(headers, df) {
           all_results <- dplyr::bind_rows(all_results, custom_fields_data)
         }
       }, error = function(e) {
-        warning(paste0("⚠️ Failed to parse custom fields for ID ", attachable_id, ": ", e$message))
+        warning(paste0("\u26a0\ufe0f Failed to parse custom fields for ID ", attachable_id, ": ", e$message))
       })
     } else {
       # Already in flat format
@@ -180,7 +180,7 @@ add_crm_custom_fields <- function(headers, df) {
       )
       all_responses <- bind_rows(all_responses, custom_field_tibble)
     } else {
-      warning(paste0("⚠️ Failed to add custom field (type_id: ", df$field_name[a],
+      warning(paste0("\u26a0\ufe0f Failed to add custom field (type_id: ", df$field_name[a],
                      ") to ID ", df$attachable_id[a],
                      " - Status: ", httr::status_code(response)))
     }
@@ -246,7 +246,7 @@ remove_crm_custom_fields <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 204)) {
-      warning(paste0("⚠️ Failed to remove custom field ID ", df$custom_fields_id[r],
+      warning(paste0("\u26a0\ufe0f Failed to remove custom field ID ", df$custom_fields_id[r],
                      " from ", df$attachable_type[r], " ID ", df$attachable_id[r],
                      " - Status: ", httr::status_code(response)))
     }
@@ -317,7 +317,7 @@ update_crm_custom_fields <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 201, 204)) {
-      warning(paste0("⚠️ Failed to update custom field ID ", df$custom_fields_id[u],
+      warning(paste0("\u26a0\ufe0f Failed to update custom field ID ", df$custom_fields_id[u],
                      " for ID ", df$attachable_id[u],
                      " - Status: ", httr::status_code(response)))
     }
@@ -392,7 +392,7 @@ manage_crm_custom_fields <- function(headers, df) {
   if (nrow(df_update) > 0) {
     # Validate that custom_fields_id exists for updates
     if (any(is.na(df_update$custom_fields_id))) {
-      stop("❌ custom_fields_id is required for UPDATE operations but is NA in some rows")
+      stop("\u274c custom_fields_id is required for UPDATE operations but is NA in some rows")
     }
 
     df_update_prepared <- df_update %>%
@@ -406,7 +406,7 @@ manage_crm_custom_fields <- function(headers, df) {
   if (nrow(df_remove) > 0) {
     # Validate that custom_fields_id exists for deletes
     if (any(is.na(df_remove$custom_fields_id))) {
-      stop("❌ custom_fields_id is required for DELETE operations but is NA in some rows")
+      stop("\u274c custom_fields_id is required for DELETE operations but is NA in some rows")
     }
 
     df_remove_prepared <- df_remove %>%
@@ -418,7 +418,7 @@ manage_crm_custom_fields <- function(headers, df) {
   # Report skipped rows
   skipped_count <- sum(df$action == "skip")
   if (skipped_count > 0) {
-    message(paste0("ℹ️ Skipped ", skipped_count, " row(s) (no changes needed)"))
+    message(paste0("\u2139\ufe0f Skipped ", skipped_count, " row(s) (no changes needed)"))
   }
 
   invisible(NULL)

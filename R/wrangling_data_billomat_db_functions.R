@@ -5,6 +5,13 @@
 ## select the relevant key to create columns
 ## dictionaries
 ## select the relevant key to create columns
+#' Columns of interest in each Billomat table
+#'
+#' Character vectors with the columns of interest in a Billomat table, one per table and named
+#' `<table>_columns`.
+#'
+#' @format A character vector of column names.
+#' @rdname billomat_columns
 #' @export
 invoice_items_columns <- c(
   "id",
@@ -21,12 +28,14 @@ invoice_items_columns <- c(
   "template_id"
 )
 
+#' @rdname billomat_columns
 #' @export
 articles_columns <- c("id",
                       "article_number",
                       "title",
                       "description")
 
+#' @rdname billomat_columns
 #' @export
 offers_columns <- c(
   "id",
@@ -53,6 +62,7 @@ offers_columns <- c(
 )
 
 
+#' @rdname billomat_columns
 #' @export
 offer_items_columns <- c(
   "id",
@@ -65,10 +75,12 @@ offer_items_columns <- c(
   "total_net",
   "total_net_unreduced"
 )
+#' @rdname billomat_columns
 #' @export
 templates_columns <- c("id",
                        "name",
                        "type")
+#' @rdname billomat_columns
 #' @export
 confirmations_columns <- c(
   "id",
@@ -93,6 +105,7 @@ confirmations_columns <- c(
   "template_id"
 )
 
+#' @rdname billomat_columns
 #' @export
 confirmation_items_columns <- c(
   "id",
@@ -110,6 +123,7 @@ confirmation_items_columns <- c(
 
 
 
+#' @rdname billomat_columns
 #' @export
 clients_columns <- c("id",
                      "created",
@@ -126,7 +140,7 @@ clients_columns <- c("id",
                      "Ansprechpartner in Rechnung nennen",
                      "Link Rechnungsportal",
                      "Rechnung auf Englisch",
-                     "Zusätzliche Rechnungswünsche",
+                     "Zus\u00e4tzliche Rechnungsw\u00fcnsche",
                      "Kunde_kurz_Datev",
                      "abw. RE Debitorennummer",
                      "Debitorennummer (neu)",
@@ -144,6 +158,7 @@ clients_columns <- c("id",
                      "address",
                      "revenue_net")
 
+#' @rdname billomat_columns
 #' @export
 invoices_columns <- c(
   "id",
@@ -185,6 +200,7 @@ invoices_columns <- c(
 
 #' @param billomatDB the path to the billomat db
 #' @param db_table_name the name of the table you are interested in
+#' @param encryption_key_db the key the entries are encrypted with
 #' @return the data from the DB as dataframe
 
 #' @export
@@ -202,8 +218,10 @@ get_tables_billomat <-
 #' this function turns the db entry that is in a long format into a readable rowwise entry
 #'
 #' @param db_table_name the name of the table you are interested in
+#' @param billomatDB the path to the billomat db
 #' @param export_csv set to true if you want to export the wide df as a csv, in this case,
 #' you have to provide the path to the project
+#' @param encryption_key_db the key the entries are encrypted with
 #' @param path_for_export the path where you want to store the exported file - default is the working directory
 #' @return the data from the long data frame turned into a wide data frame with all columns of interest
 
@@ -244,6 +262,8 @@ get_db_2_wide_df <- function(db_table_name,
 #' this function exports the data to a csv
 #'
 #' @param table2process the name of the tables you are interested in, this can be one or a vector
+#' @param billomatDB the path to the billomat db
+#' @param encryption_key_db the key the entries are encrypted with
 #' @param path_for_export the path where you want to store the exported file - default is the working directory
 #' @return the data will be stored in the local folder
 
@@ -289,6 +309,7 @@ write_db2csv <- function(table2process = "invoices",
 #' @param location the directors you want to read the most recent file from
 #' @param filetype the file type you want to read (xlsx,RDS,csv)
 #' @param name_starts_with filter files by beginning of name
+#' @param sheet the sheet to read when the file is an xlsx. Default is the first sheet.
 #' @return the most recent data table
 
 #' @export

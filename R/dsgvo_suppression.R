@@ -147,9 +147,11 @@ dsgvo_load_suppression <- function(con, table = "config.privacy_deletion_log") {
   list(email_hashes = as.character(emails), phone_hashes = as.character(phones))
 }
 
-#' Parst ein PG-Array-Literal ('{a,b}') zu einem Character-Vektor (leere/NA -> character(0))
-#' @param s Ein '{...}'-String ODER bereits ein Vektor.
-#' @return Character-Vektor.
+#' Parse a PostgreSQL array literal such as `{a,b}` into a character vector
+#'
+#' An empty array or `NA` gives `character(0)`.
+#' @param s A `{...}` string, or already a vector.
+#' @return A character vector.
 #' @keywords internal
 dsgvo_parse_pg_array <- function(s) {
   # ---- start ---- #

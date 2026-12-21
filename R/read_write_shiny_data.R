@@ -43,6 +43,7 @@ name_of_app <- function() {
 
 #' @param object The R object to be saved
 #' @param file The file path relative to path_to_shiny_files/name_of_the_app
+#' @param path_to_shiny_files The folder that holds a folder per app. Default is "../../base-data/shiny_files".
 #' @return NULL invisibly
 
 #' @export
@@ -77,6 +78,7 @@ save_shiny_data <- function(object, file, path_to_shiny_files = "../../base-data
 #' This function reads an RDS file in the folder base-data/shiny_files/name_of_the_app into an R object
 
 #' @param file The file path relative to path_to_shiny_files/name_of_the_app
+#' @param path_to_shiny_files The folder that holds a folder per app. Default is "../../base-data/shiny_files".
 #' @return The R object that was stored in the file
 
 #' @export

@@ -147,9 +147,10 @@ get_responsible_person <- function(persons, employees, o_tag_responsible) {
     select(-Vertriebler) %>%
 
     left_join(o_tag_responsible, by = c("o_tag" = "O-Tags")) %>%
-    filter(!(!is.na(o_tag) & is.na(zuständig_group))) %>%
-    mutate(o_tag = zuständig_group) %>%
-    select(-zuständig_group) %>%
+    # The column is "zuständig_group"; R code may only hold the umlaut as an escape
+    filter(!(!is.na(o_tag) & is.na(.data[["zust\u00e4ndig_group"]]))) %>%
+    mutate(o_tag = .data[["zust\u00e4ndig_group"]]) %>%
+    select(-dplyr::all_of("zust\u00e4ndig_group")) %>%
 
     mutate(prio = ifelse(is.na(w_tag), ifelse(is.na(u_tag), 3, 2), 1)) %>%
     group_by(id) %>%
@@ -226,7 +227,7 @@ update_crm_person <- function(headers, df) {
 
     # Check if we have any updates
     if (length(person_data$person) == 0) {
-      warning(paste0("⚠️ No person data to update for row ", p, ", skipping"))
+      warning(paste0("\u26a0\ufe0f No person data to update for row ", p, ", skipping"))
       next
     }
 
@@ -243,7 +244,7 @@ update_crm_person <- function(headers, df) {
 
     # Check response status
     if (!httr::status_code(response) %in% c(200, 201, 204)) {
-      warning(paste0("⚠️ Failed to update person ID ", df$attachable_id[p],
+      warning(paste0("\u26a0\ufe0f Failed to update person ID ", df$attachable_id[p],
                      " - Status: ", httr::status_code(response)))
     }
   }
@@ -312,7 +313,7 @@ create_crm_person <- function(headers, df) {
       )
       all_responses <- bind_rows(all_responses, person_tibble)
     } else {
-      warning(paste0("⚠️ Failed to create person in row ", p,
+      warning(paste0("\u26a0\ufe0f Failed to create person in row ", p,
                      " - Status: ", httr::status_code(response)))
     }
   }
@@ -365,9 +366,9 @@ delete_crm_person <- function(headers, df) {
 
     # Check response status
     if (httr::status_code(response) %in% c(200, 204)) {
-      message(paste0("✓ Successfully deleted person ID ", df$attachable_id[p]))
+      message(paste0("\u2713 Successfully deleted person ID ", df$attachable_id[p]))
     } else {
-      warning(paste0("⚠️ Failed to delete person ID ", df$attachable_id[p],
+      warning(paste0("\u26a0\ufe0f Failed to delete person ID ", df$attachable_id[p],
                      " - Status: ", httr::status_code(response)))
     }
   }

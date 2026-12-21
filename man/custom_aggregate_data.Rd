@@ -28,13 +28,13 @@ Studyflixs' products}
 
 \item{End_Date}{End date to end aggregating data in data.frame}
 
+\item{turn2wide}{boolean wether to plot data or show as table; TRUE: pivots table, use to show summary table;
+FALSE: default, use to generate plot with aggregated data}
+
 \item{aggregate_function}{function to aggregate data by; Default is "sum"; the other possible aggregate_function is
 "count"}
 
-\item{turn_2_wide}{boolean wether to plot data or show as table; TRUE: pivots table, use to show summary table;
-FALSE: default, use to generate plot with aggregated data}
-
-\item{dependenet_variable}{column in df to apply aggregate_function to; Default is "MonthlyRevenue"}
+\item{dependent_variable}{column in df to apply aggregate_function to; Default is "MonthlyRevenue"}
 }
 \value{
 the aggregated data.frame indexed by months; if turn_2_wide = TRUE then Categories in columns and column

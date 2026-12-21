@@ -13,10 +13,16 @@ set_status_endpoint(
 )
 }
 \arguments{
+\item{df}{a df with the ids of the documents in the column id; to complete them it also needs template_id}
+
+\item{endpoint}{the endpoint of the documents, e.g. "confirmations" or "invoices"}
+
 \item{status_to_set}{a vector to set to either for confirmations: "clear"|"unclear"|"cancel"|"uncancel"
 for the invoice: "complete"}
 
-\item{ids}{an df with the ids for the document (invoice_id,confirmation_id)}
+\item{billomat_api_key}{the billomat Api key}
+
+\item{billomat_id}{the billomat ID}
 }
 \description{
 this function sets the status of endpoints to the respective state. Important: for the confirmation / invoice to be

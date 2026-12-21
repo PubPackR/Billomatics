@@ -34,8 +34,8 @@ It sets the "finished" field to TRUE for each task.
 }
 \details{
 The function iterates over each row in the dataframe and sends a PUT request
-to the CRM API endpoint: PUT /api/tasks/{task_id}
-with body: {"task": {"finished": true}}
+to the CRM API endpoint: \code{PUT /api/tasks/{task_id}}
+with body: \code{{"task": {"finished": true}}}
 
 Successful status codes: 200, 204
 }

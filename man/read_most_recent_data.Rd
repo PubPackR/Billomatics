@@ -17,6 +17,8 @@ read_most_recent_data(
 \item{filetype}{the file type you want to read (xlsx,RDS,csv)}
 
 \item{name_starts_with}{filter files by beginning of name}
+
+\item{sheet}{the sheet to read when the file is an xlsx. Default is the first sheet.}
 }
 \value{
 the most recent data table

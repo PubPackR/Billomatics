@@ -26,8 +26,8 @@ df_transpose <- function(df) {
 #'
 #' this function takes a starting and ending date and turns it into as many rows as months.
 #'
-#' @param start_date the starting date has to be in the format mm-dd-yyyy
-#' @param start_date the ending date has to be in the format mm-dd-yyyy
+#' @param date_start the starting date has to be in the format mm-dd-yyyy
+#' @param date_end the ending date has to be in the format mm-dd-yyyy
 #'
 #' @return a tibble
 #' @export

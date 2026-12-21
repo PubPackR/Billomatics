@@ -112,14 +112,14 @@ report_sanity_check <- function(
     if (!is.null(task_details)) {
       completed <- isTRUE(task_details$data$completed)
       if (!completed) {
-        .log("info", paste0("Asana ticket still open (GID: ", existing_gid, ") — skipping new ticket"))
+        .log("info", paste0("Asana ticket still open (GID: ", existing_gid, ") \u2014 skipping new ticket"))
         needs_new_ticket <- FALSE
       } else {
-        .log("info", paste0("Asana ticket was closed (GID: ", existing_gid, ") — creating new ticket"))
+        .log("info", paste0("Asana ticket was closed (GID: ", existing_gid, ") \u2014 creating new ticket"))
       }
     } else {
       .log("warn", paste0("Could not retrieve Asana ticket (GID: ", existing_gid,
-                          ") — creating new ticket as fallback"))
+                          ") \u2014 creating new ticket as fallback"))
     }
   }
 

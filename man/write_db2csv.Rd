@@ -14,6 +14,10 @@ write_db2csv(
 \arguments{
 \item{table2process}{the name of the tables you are interested in, this can be one or a vector}
 
+\item{billomatDB}{the path to the billomat db}
+
+\item{encryption_key_db}{the key the entries are encrypted with}
+
 \item{path_for_export}{the path where you want to store the exported file - default is the working directory}
 }
 \value{

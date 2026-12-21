@@ -43,7 +43,7 @@ If \code{FALSE} (default), only missing local tables will be downloaded.}
 
 \item{ssh_key_path}{Path to the SSH key used to access the production database.}
 
-\item{local_dbname, }{local_host, local_port, local_user, local_pw Parameters for configuring the local database
+\item{local_dbname, local_host, local_port, local_user, local_pw}{Parameters for configuring the local database
 connection.}
 
 \item{load_in_memory}{Logical. Currently not used. Default is \code{FALSE}.}

@@ -9,6 +9,8 @@ get_asana_task_templates(project_id, asana_token, logger)
 \arguments{
 \item{project_id}{The GID of the project}
 
+\item{asana_token}{The Asana token (bearer)}
+
 \item{logger}{The logger object}
 }
 \value{

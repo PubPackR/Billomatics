@@ -13,7 +13,7 @@ post_all_invoices(confirmations2post, billomatID, billomatApiKey)
 
 \item{billomatID}{the billomat ID#'}
 
-\item{billomat_api_key}{The Billomat API key.}
+\item{billomatApiKey}{The Billomat API key.}
 }
 \description{
 post_all_invoices
