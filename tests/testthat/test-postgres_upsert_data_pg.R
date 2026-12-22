@@ -201,6 +201,20 @@ test_that("above max_delete_share the upsert stops and leaves the table and its 
   expect_equal(upsert_temp_tables(db$con), temp_before)
 })
 
+test_that("above max_delete_share the upsert stops before its DELETE runs", {
+  db <- local_test_schema()
+  local_numbered_table(db, 10)
+  # A child row that blocks deleting k08: a DELETE that runs fails on the foreign key first
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.c (t_id int REFERENCES {db$schema}.t (id))"))
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.c SELECT id FROM {db$schema}.t WHERE k = 'k08'"))
+
+  expect_error(quiet_upsert(db$con, db$schema, "t", data.frame(k = c(numbered_keys(1:7), "k11"), v = 1L),
+                            match_cols = "k", delete_missing = TRUE, max_delete_share = 0.2),
+               "would delete 3 of 10 rows")
+
+  expect_equal(stored_keys(db), numbered_keys(1:10))
+})
+
 test_that("at or below max_delete_share the upsert deletes as before", {
   db <- local_test_schema()
   local_numbered_table(db, 10)

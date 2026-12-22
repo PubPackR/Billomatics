@@ -74,9 +74,9 @@ custom_decrypt_db <- function(df, columns_to_decrypt, key = NULL) {
 #'   precision, list columns for array columns as quoted array literals (NA elements become NULL), and column names
 #'   are quoted.
 #' - If `delete_missing = TRUE`, all entries not found in the current data based on `match_cols` will be deleted.
-#' - With `max_delete_share`, the share is measured against the table's rows before this call's INSERT. When the
-#'   DELETE removes more than that share, the function stops and the transaction takes the INSERT back too. A delete
-#'   of exactly the share goes ahead, and an empty table is not checked. `max_delete_share` without
+#' - With `max_delete_share`, the function counts the table's rows and the rows the DELETE would remove before its
+#'   INSERT, so the INSERT's own rows do not count. Above the share it stops before the INSERT and the DELETE run.
+#'   A delete of exactly the share goes ahead, and an empty table is not checked. `max_delete_share` without
 #'   `delete_missing = TRUE` stops before any write.
 #' - The temporary tables, the INSERT and the DELETE run on one connection in one transaction: if one of them fails,
 #'   nothing is written and no temporary table is left. On an RPostgres connection with a transaction already open
@@ -281,13 +281,37 @@ postgres_upsert_data <- function(con, schema, table, data,
     paste0("t.", quote_col(match_cols), " = ", vapply(match_cols, cast_col, character(1), prefix = "temp.")),
     collapse = " AND "
   )
+  # A key column of the delete keys: in a LEFT JOIN on them it is NULL exactly where a stored row has no match,
+  # since with delete_missing no key is NA (checked above)
+  match_marker <- paste0("temp.", quote_col(match_cols[1]))
 
   # The temporary tables, the INSERT and the DELETE run on one connection in one transaction: a
   # failing DELETE takes the INSERT back with it, and the rollback removes the temporary tables too
   write <- function(conn) {
-    # The table's rows before this call's INSERT: max_delete_share measures the DELETE against them
-    rows_before <- if (!is.null(max_delete_share)) {
-      DBI::dbGetQuery(conn, glue::glue("SELECT count(*)::float8 AS n FROM {full_table}"))$n
+    # The keys to keep go to a temporary table first, so max_delete_share is checked before any write
+    if (delete_missing) {
+      delete_table <- paste0("temp_delete_", format(Sys.time(), "%Y%m%d%H%M%S"), "_",
+                             round(as.numeric(Sys.time()) * 1000) %% 1000, "_",
+                             sample.int(999999, 1))
+      delete_data <- unique(data_for_write[match_cols])
+      DBI::dbWriteTable(conn, delete_table, delete_data, temporary = TRUE, overwrite = TRUE)
+    }
+
+    # The table's rows and the rows the DELETE would remove, in one scan before the INSERT. The keys are unique,
+    # so a stored row matches at most one of them. Above the share the function stops before it writes anything
+    if (!is.null(max_delete_share)) {
+      counts <- DBI::dbGetQuery(conn, glue::glue("
+        SELECT count(*)::float8 AS n_rows, (count(*) - count({match_marker}))::float8 AS n_delete
+        FROM {full_table} AS t
+        LEFT JOIN {`delete_table`} AS temp ON {join_condition};
+      "))
+      if (counts$n_rows > 0 && counts$n_delete / counts$n_rows > max_delete_share) {
+        stop(sprintf(
+          "delete_missing would delete %s of %s rows (%.1f %%) of %s.%s, more than max_delete_share = %s. %s",
+          format(counts$n_delete, scientific = FALSE), format(counts$n_rows, scientific = FALSE),
+          100 * counts$n_delete / counts$n_rows, schema, table, format(max_delete_share), "Nothing was written."
+        ), call. = FALSE)
+      }
     }
 
     # Temporäre Tabelle erstellen, um die Daten zu übertragen
@@ -327,33 +351,17 @@ postgres_upsert_data <- function(con, schema, table, data,
 
     # Optional: Löschen von nicht mehr vorhandenen Einträgen
     if (delete_missing) {
-      temp_table <- paste0("temp_delete_", format(Sys.time(), "%Y%m%d%H%M%S"), "_",
-                           round(as.numeric(Sys.time()) * 1000) %% 1000, "_",
-                           sample.int(999999, 1))
-
-      # Temporäre Tabelle erstellen und befüllen (mit konvertierten Daten)
-      delete_data <- unique(data_for_write[match_cols])
-      DBI::dbWriteTable(conn, temp_table, delete_data, temporary = TRUE, overwrite = TRUE)
-
       delete_query <- glue::glue("
         DELETE FROM {full_table} AS t
         WHERE NOT EXISTS (
           SELECT 1
-          FROM {`temp_table`} AS temp
+          FROM {`delete_table`} AS temp
           WHERE {join_condition}
         );
       ")
 
-      deleted_rows <- DBI::dbExecute(conn, delete_query)
-      # Above the share the error takes the whole write back, the INSERT included (upsert_in_transaction)
-      if (!is.null(max_delete_share) && rows_before > 0 && deleted_rows / rows_before > max_delete_share) {
-        stop(sprintf(
-          "delete_missing would delete %s of %s rows (%.1f %%) of %s.%s, more than max_delete_share = %s. %s",
-          format(deleted_rows, scientific = FALSE), format(rows_before, scientific = FALSE),
-          100 * deleted_rows / rows_before, schema, table, format(max_delete_share), "Nothing was written."
-        ), call. = FALSE)
-      }
-      DBI::dbRemoveTable(conn, temp_table)
+      DBI::dbExecute(conn, delete_query)
+      DBI::dbRemoveTable(conn, delete_table)
     }
 
     returned_rows

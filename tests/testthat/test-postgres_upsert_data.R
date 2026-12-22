@@ -2,8 +2,9 @@
 # would be sent. test-postgres_upsert_data_pg.R runs the same cases against a real
 # PostgreSQL when one is configured.
 
-# A copy of postgres_upsert_data whose database is a table with the given columns. table_rows is what
-# a count(*) on the table returns, deleted_rows what the DELETE of delete_missing reports
+# A copy of postgres_upsert_data whose database is a table with the given columns. table_rows and
+# deleted_rows are the table's rows and the rows without a match that the max_delete_share count
+# returns; deleted_rows is also what the DELETE of delete_missing reports
 fake_upsert <- function(table_columns, array_cols = character(), table_rows = 0, deleted_rows = 0) {
   recorded <- new.env()
   recorded$sql <- character()
@@ -40,7 +41,7 @@ fake_upsert <- function(table_columns, array_cols = character(), table_rows = 0,
     if (grepl("information_schema", sql)) return(col_types)
     note_write()
     recorded$sql <- c(recorded$sql, as.character(sql))
-    if (grepl("count(*)", sql, fixed = TRUE)) return(data.frame(n = table_rows))
+    if (grepl("count(*)", sql, fixed = TRUE)) return(data.frame(n_rows = table_rows, n_delete = deleted_rows))
     data.frame()
   })
   mockery::stub(upsert, "DBI::dbRemoveTable", function(con, name, ...) {
@@ -118,7 +119,7 @@ test_that("postgres_upsert_data runs all its writes in one transaction and drops
   expect_equal(substr(db$recorded$removed, 1, 12), c("temp_upsert_", "temp_delete_"))
 })
 
-test_that("max_delete_share stops above the share and names the numbers", {
+test_that("max_delete_share stops above the share before the INSERT and the DELETE, and names the numbers", {
   db <- fake_upsert(c("id", "k", "v"), table_rows = 10, deleted_rows = 3)
 
   expect_error(
@@ -126,9 +127,11 @@ test_that("max_delete_share stops above the share and names the numbers", {
               max_delete_share = 0.2),
     "delete_missing would delete 3 of 10 rows \\(30.0 %\\) of raw.t, more than max_delete_share = 0.2"
   )
-  # The table is counted before the INSERT, so the INSERT's own rows do not shrink the share
-  expect_match(db$recorded$sql[1], "count(*)", fixed = TRUE)
-  expect_match(db$recorded$sql[2], "INSERT INTO", fixed = TRUE)
+  # Only the count ran: the table's rows and the rows without a match in the delete keys, in one scan
+  expect_length(db$recorded$sql, 1)
+  expect_match(db$recorded$sql, "count(*)", fixed = TRUE)
+  expect_match(db$recorded$sql, "LEFT JOIN", fixed = TRUE)
+  expect_false(any(grepl("INSERT INTO|DELETE FROM", db$recorded$sql)))
 })
 
 test_that("max_delete_share lets a delete below or at the share through", {
@@ -215,7 +218,8 @@ test_that("postgres_upsert_data casts timestamps back in the delete_missing join
 
   expect_length(db$recorded$sql, 2)
   expect_match(db$recorded$sql[2], "t.\"ts\" = temp.\"ts\"::timestamptz", fixed = TRUE)
-  expect_equal(db$recorded$tables[[2]]$ts, "2024-01-01 10:00:00.238000+00")
+  # The delete keys are written first, before the upsert's own temporary table
+  expect_equal(db$recorded$tables[[1]]$ts, "2024-01-01 10:00:00.238000+00")
 })
 
 test_that("postgres_upsert_data matches on a list column for an array column", {
