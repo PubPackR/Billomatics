@@ -26,7 +26,7 @@ test_that("every plain-string service resolves through the seam", {
 
   requested <- character(0)
   local_mocked_bindings(
-    billomatics_secret = function(name, args, prompt = "", key = NULL) {
+    billomatics_secret = function(name) {
       requested <<- c(requested, name)
       paste0("value-for-", name)
     }
@@ -42,25 +42,12 @@ test_that("every plain-string service resolves through the seam", {
 
 test_that("the plain-string services return a bare character scalar", {
   local_mocked_bindings(
-    billomatics_secret = function(name, args, prompt = "", key = NULL) "the-key"
+    billomatics_secret = function(name) "the-key"
   )
   out <- authentication_crm("pw")
   expect_type(out, "character")
   expect_length(out, 1L)
   expect_null(names(out))
-})
-
-test_that("the prompt reaches the seam, so an operator is told which service", {
-  # Twelve identical "Enter the password:" prompts in one job is unusable.
-  seen <- NULL
-  local_mocked_bindings(
-    billomatics_secret = function(name, args, prompt = "", key = NULL) {
-      seen <<- prompt
-      "v"
-    }
-  )
-  authentication_metabase("pw")
-  expect_match(seen, "Metabase", fixed = TRUE)
 })
 
 # ---- billomat: a legacy data key; asana: none any more ---------------------
@@ -81,7 +68,7 @@ test_that("asana keeps its token at [2] and reads no data key, on either backend
   # Callers read the token as keys$asana[2], so the vector keeps two elements.
   # [1] is NA: nothing is encrypted under the Asana data key, and its secret is
   # being deleted, so reading it would fail every Asana job once it is gone.
-  for (backend in c("gsm", "file")) {
+  for (backend in c("gsm", "env")) {
     asked <- character(0)
     local_mocked_bindings(secret_backend = function() backend, .package = "secretsR")
     local_mocked_bindings(
@@ -97,47 +84,7 @@ test_that("asana keeps its token at [2] and reads no data key, on either backend
   }
 })
 
-test_that("element [1] is the supplied password under the file backend", {
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(
-    secret_get = function(name, version = "latest", file_key = NULL) paste0("v-", name),
-    .package = "secretsR"
-  )
-  # Under file the data key IS the password the caller passed - there is no
-  # keys/ file holding it, because it is the key those files are encrypted with.
-  expect_identical(authentication_billomat("pw")[1], "pw")
-})
-
-test_that("billomat and asana prompt once, not twice", {
-  # Two prompts means billomat's element [1] and its credential can derive from
-  # DIFFERENT passwords if the operator types differently the second time - and
-  # element [1] is what ~49 call sites use to decrypt base-data/. Nothing would
-  # detect it. Asana needs only the token, so one prompt is all it may ask.
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(
-    secret_get = function(name, version = "latest", file_key = NULL) file_key,
-    .package = "secretsR"
-  )
-  local_mocked_bindings(billomatics_interactive = function() TRUE)
-
-  expected <- list(c("typed", "typed"), c(NA_character_, "typed"))
-  fns <- list(authentication_billomat, authentication_asana)
-  for (i in seq_along(fns)) {
-    prompts <- 0L
-    local_mocked_bindings(
-      getPass = function(msg) {
-        prompts <<- prompts + 1L
-        "typed"
-      },
-      .package = "getPass"
-    )
-    out <- fns[[i]](NULL)
-    expect_identical(prompts, 1L)
-    expect_identical(out, expected[[i]])
-  }
-})
-
-# ---- postgresql: one JSON secret on gsm, two files on file -----------------
+# ---- postgresql: one JSON secret ------------------------------------------
 
 test_that("postgresql composes character[5] from the single GSM secret", {
   local_mocked_bindings(secret_backend = function() "gsm", .package = "secretsR")
@@ -153,21 +100,6 @@ test_that("postgresql composes character[5] from the single GSM secret", {
                    c("pw", "u", "db", "h.rds.amazonaws.com", "5432"))
 })
 
-test_that("postgresql composes the same vector from the two legacy files", {
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(
-    secret_get = function(name, version = "latest", file_key = NULL) {
-      switch(name,
-        "file:postgresql-credentials" = "pw",
-        "file:postgresql-server"      = "u, db, h.rds.amazonaws.com, 5432",
-        stop("unexpected name: ", name))
-    },
-    .package = "secretsR"
-  )
-  expect_identical(authentication_postgresql("pw-arg"),
-                   c("pw", "u", "db", "h.rds.amazonaws.com", "5432"))
-})
-
 test_that("a malformed postgres secret does not reach the error message", {
   local_mocked_bindings(secret_backend = function() "gsm", .package = "secretsR")
   local_mocked_bindings(
@@ -178,37 +110,11 @@ test_that("a malformed postgres secret does not reach the error message", {
   expect_false(grepl("PGPASS-SECRET-abc123", msg, fixed = TRUE))
 })
 
-test_that("a short server string fails loudly instead of returning a short vector", {
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(
-    secret_get = function(name, version = "latest", file_key = NULL) {
-      if (name == "file:postgresql-server") "u, db" else "pw"
-    },
-    .package = "secretsR"
-  )
-  # The original returned c(credentials, <n fields>) of whatever length, which
-  # becomes a wrong postgres_connect() call rather than an error.
-  expect_error(authentication_postgresql("pw"), "expected 4")
-})
-
-test_that("postgresql keeps its interactive short-circuit, bytes intact", {
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(billomatics_interactive = function() TRUE)
-  # These are RETURN VALUES, not prompts: umlauts stay exactly as they are,
-  # because a local call site may compare against the German string. Written as
-  # \u00f6 escapes so this file stays ASCII.
-  expect_identical(
-    authentication_postgresql(character(0)),
-    c("Postgres-Credentials werden lokal nicht ben\u00f6tigt",
-      "Postgres-Server-Info wird lokal nicht ben\u00f6tigt")
-  )
-})
-
-# ---- multi-secret services: one password, several secrets ------------------
+# ---- multi-secret services: several secrets, one call -----------------------
 
 test_that("the multi-secret services keep their list shapes and values", {
   local_mocked_bindings(
-    billomatics_secret = function(name, args, prompt = "", key = NULL) {
+    billomatics_secret = function(name) {
       switch(name,
         "studyflix-msgraph-delegated-secret"   = "cs",
         "studyflix-msgraph-delegated-storekey" = "sk",
@@ -234,7 +140,7 @@ test_that("the multi-secret services keep their list shapes and values", {
 
 test_that("msgraph_sharepoint still rejects an incomplete config", {
   local_mocked_bindings(
-    billomatics_secret = function(name, args, prompt = "", key = NULL) '{"tenant_id":"t"}'
+    billomatics_secret = function(name) '{"tenant_id":"t"}'
   )
   err <- tryCatch(authentication_msgraph_sharepoint("pw"), error = conditionMessage)
   expect_match(err, "unvollstaendig")
@@ -244,7 +150,7 @@ test_that("msgraph_sharepoint still rejects an incomplete config", {
 
 test_that("a malformed sharepoint config does not reach the error message", {
   local_mocked_bindings(
-    billomatics_secret = function(name, args, prompt = "", key = NULL) "SP-SECRET-abc123"
+    billomatics_secret = function(name) "SP-SECRET-abc123"
   )
   msg <- tryCatch(authentication_msgraph_sharepoint("pw"), error = conditionMessage)
   expect_false(grepl("SP-SECRET-abc123", msg, fixed = TRUE))
@@ -252,7 +158,7 @@ test_that("a malformed sharepoint config does not reach the error message", {
 
 test_that("personio returns its three-element list and does not swap the fields", {
   local_mocked_bindings(
-    billomatics_secret = function(name, args, prompt = "", key = NULL) {
+    billomatics_secret = function(name) {
       if (name == "studyflix-personio-client-id") "cid" else "csec"
     }
   )
@@ -269,34 +175,6 @@ test_that("personio returns its three-element list and does not swap the fields"
   expect_identical(out$access_token, "tok")
 })
 
-test_that("each multi-secret service prompts once, not per secret", {
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(
-    secret_get = function(name, version = "latest", file_key = NULL) {
-      if (grepl("sharepoint", name)) {
-        '{"tenant_id":"t","client_id":"c","client_secret":"s","store_key":"k","store_path":"p","site_url":"u"}'
-      } else "v"
-    },
-    .package = "secretsR"
-  )
-  local_mocked_bindings(billomatics_interactive = function() TRUE)
-  local_mocked_bindings(
-    POST        = function(...) structure(list(), class = "response"),
-    status_code = function(r) 200L,
-    content     = function(r, as) list(data = list(token = "tok")),
-    .package = "httr"
-  )
-  for (fn in list(authentication_msgraph_delegated, authentication_personio)) {
-    prompts <- 0L
-    local_mocked_bindings(
-      getPass = function(msg) { prompts <<- prompts + 1L; "typed" },
-      .package = "getPass"
-    )
-    fn(NULL)
-    expect_identical(prompts, 1L)
-  }
-})
-
 # ---- the service-account JSON services --------------------------------------
 # GSheet, Google_Analytics, Google_BigQuery, Google_BigQuery_GA4 below; GDrive
 # shares GSheet's secret and has its own tests further down.
@@ -309,7 +187,7 @@ test_that("the service-account services signal failure instead of reporting succ
   # string on failure, so the natural is.null() guard is inverted.
   local_mocked_bindings(billomatics_require = function(pkg) invisible(NULL))
   local_mocked_bindings(
-    billomatics_sa_json = function(name, args, prompt = "") stop("decryption failed")
+    billomatics_sa_json = function(name) stop("decryption failed")
   )
   expect_error(authentication_GSheet("pw"), "decryption failed")
   expect_error(authentication_Google_Analytics("pw"), "decryption failed")
@@ -322,7 +200,7 @@ test_that("the JSON actually reaches the Google client", {
   # the test green: it would assert only the return value, which is a constant.
   seen <- NULL
   local_mocked_bindings(
-    billomatics_sa_json = function(name, args, prompt = "") '{"type":"service_account"}'
+    billomatics_sa_json = function(name) '{"type":"service_account"}'
   )
   local_mocked_bindings(
     gs4_auth = function(path) { seen <<- path; invisible(NULL) },
@@ -339,7 +217,7 @@ test_that("google drive asks for the drive scope and hands its token to googlesh
   # scope, turns it red.
   seen <- list()
   local_mocked_bindings(
-    billomatics_sa_json = function(name, args, prompt = "") {
+    billomatics_sa_json = function(name) {
       seen$secret <<- name
       '{"type":"service_account"}'
     }
@@ -367,7 +245,7 @@ test_that("google drive asks for the drive scope and hands its token to googlesh
 
 test_that("google drive signals failure instead of reporting success", {
   local_mocked_bindings(
-    billomatics_sa_json = function(name, args, prompt = "") stop("decryption failed")
+    billomatics_sa_json = function(name) stop("decryption failed")
   )
   expect_error(authentication_GDrive("pw"), "decryption failed")
 })
@@ -376,7 +254,7 @@ test_that("each service asks for its own secret", {
   asked <- character(0)
   local_mocked_bindings(billomatics_require = function(pkg) invisible(NULL))
   local_mocked_bindings(
-    billomatics_sa_json = function(name, args, prompt = "") {
+    billomatics_sa_json = function(name) {
       asked <<- c(asked, name)
       stop("stop here, the Google clients are not the subject")
     }
@@ -419,12 +297,10 @@ test_that("returning OK keeps authentication_process's list at full length", {
 })
 
 test_that("postgresql does not short-circuit under gsm, even interactively", {
-  # Found by review: the !gsm half of the short-circuit guard was untested.
-  # A developer running a script locally AFTER cutover is interactive and on
-  # gsm, and the IAM matrix grants dev accounts studyflix-postgresql-connection.
-  # Without !gsm they would silently receive the German placeholder pair instead
-  # of credentials, surfacing later as a confusing postgres_connect() failure
-  # rather than an auth error.
+  # A developer running a script locally is interactive and on gsm, and the IAM
+  # matrix grants dev accounts studyflix-postgresql-connection. A placeholder
+  # pair instead of credentials would surface later as a confusing
+  # postgres_connect() failure rather than an auth error.
   local_mocked_bindings(secret_backend = function() "gsm", .package = "secretsR")
   local_mocked_bindings(billomatics_interactive = function() TRUE)
   local_mocked_bindings(
@@ -438,13 +314,9 @@ test_that("postgresql does not short-circuit under gsm, even interactively", {
 })
 
 test_that("no multi-secret service prompts under gsm, even interactively", {
-  # The same guard gap that 5ba1fbe closed for authentication_postgresql exists
-  # in every function using
-  #   key <- if (secret_backend() == "gsm") NULL else billomatics_resolve_key(...)
-  # Found by review: mutating that ternary to always resolve produced NO test
-  # failure in any of these four. Under gsm + interactive + no args a broken
-  # guard prompts for a password that is not needed; non-interactively it stops
-  # outright, where ADC would have worked.
+  # Under gsm + interactive + no args a password step would prompt for a
+  # password that is not needed; non-interactively it would stop outright,
+  # where ADC works. test-authentication-env.R checks the same under env.
   local_mocked_bindings(secret_backend = function() "gsm", .package = "secretsR")
   local_mocked_bindings(
     secret_get = function(name, version = "latest", file_key = NULL) {
@@ -458,7 +330,7 @@ test_that("no multi-secret service prompts under gsm, even interactively", {
     },
     .package = "secretsR"
   )
-  # Interactive, so a lost guard reaches getPass() rather than the stop().
+  # Interactive, so a password step would reach getPass() rather than a stop().
   local_mocked_bindings(billomatics_interactive = function() TRUE)
   local_mocked_bindings(
     getPass = function(msg) stop("must not prompt under gsm"),
@@ -484,26 +356,24 @@ test_that("a present-but-null postgres field is caught, not silently dropped", {
   # drops NULL without a word, composing four elements where five are required.
   # postgres_connect_intern_function() indexes postgres_keys[[1..5]], so a
   # four-element vector builds a wrong connection rather than failing.
-  local_mocked_bindings(billomatics_on_gsm = function() TRUE)
   local_mocked_bindings(
-    billomatics_gsm_secret = function(name, version = "latest") {
+    billomatics_secret = function(name) {
       '{"password":"pw","user":"u","dbname":"db","host":"h","port":null}'
     }
   )
   # The per-field arity check fires first and names the culprit, which is more
   # useful than the composed-length message. Both guards are needed: neither
   # catches the other's case -- see the array-valued test below.
-  expect_error(authentication_postgresql(NA), "non-scalar field", fixed = TRUE)
+  expect_error(authentication_postgresql(NULL), "non-scalar field", fixed = TRUE)
 })
 
 test_that("a complete postgres secret composes to five elements", {
-  local_mocked_bindings(billomatics_on_gsm = function() TRUE)
   local_mocked_bindings(
-    billomatics_gsm_secret = function(name, version = "latest") {
+    billomatics_secret = function(name) {
       '{"password":"pw","user":"u","dbname":"db","host":"h","port":"5432"}'
     }
   )
-  expect_identical(authentication_postgresql(NA),
+  expect_identical(authentication_postgresql(NULL),
                    c("pw", "u", "db", "h", "5432"))
 })
 
@@ -512,12 +382,10 @@ test_that("an array-valued postgres field is caught, not compensated for", {
   #   {"password":["pw1","pw2"], ..., "port":null}  -> five elements
   # so the length guard passes while the password is split and the port is gone.
   # postgres_connect_intern_function() indexes postgres_keys[[1..5]].
-  local_mocked_bindings(billomatics_on_gsm = function() TRUE)
   local_mocked_bindings(
-    billomatics_gsm_secret = function(name, version = "latest") {
+    billomatics_secret = function(name) {
       '{"password":["pw1","pw2"],"user":"u","dbname":"db","host":"h","port":null}'
     }
   )
-  expect_error(authentication_postgresql(NA), "non-scalar field")
+  expect_error(authentication_postgresql(NULL), "non-scalar field")
 })
-

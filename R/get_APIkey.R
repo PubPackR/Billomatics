@@ -9,19 +9,17 @@
 #' the supplied password to stderr on every call - from an exported function in
 #' a public repository, into any log that captured stderr. That is removed.
 #'
-#' `location_key` is retained for backwards compatibility and is now **ignored**:
-#' the path comes from secretsR's legacy map, so a caller that passed a
-#' non-default directory now reads `../../keys/billomat.txt`. Resolution also
-#' goes through the seam, so this errors in a non-interactive session rather
-#' than blocking on a prompt nobody can answer.
+#' `location_key` is retained for backwards compatibility and is **ignored**: the
+#' key comes from secretsR, from Secret Manager under `gsm` and from
+#' `SF_SECRET_STUDYFLIX_BILLOMAT_API_KEY` under `env`, and nothing asks for a
+#' password.
 #'
 #' @param location_key Deprecated and ignored; kept so existing call sites work.
-#' @return The decrypted API key, invisibly.
+#' @return The API key, invisibly.
 #' @export
 get_billomatApiKey <- function(location_key = NULL) {
   # ---- start ---- #
-  invisible(billomatics_secret("studyflix-billomat-api-key", NULL,
-                               "Enter the password for the api key: "))
+  invisible(billomatics_secret("studyflix-billomat-api-key"))
 }
 
 #' get access to Billomat on server

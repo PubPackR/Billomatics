@@ -7,7 +7,7 @@
 authentication_asana(args)
 }
 \arguments{
-\item{args}{Additional Input Parameter, only needed through FlowForce Job}
+\item{args}{Ignored; kept so authentication_process() can call every service the same way.}
 }
 \value{
 \code{character[2]}: \code{NA}, then the Asana access token.

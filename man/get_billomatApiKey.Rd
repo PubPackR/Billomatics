@@ -10,7 +10,7 @@ get_billomatApiKey(location_key = NULL)
 \item{location_key}{Deprecated and ignored; kept so existing call sites work.}
 }
 \value{
-The decrypted API key, invisibly.
+The API key, invisibly.
 }
 \description{
 Resolves the Billomat API key.
@@ -22,9 +22,8 @@ The previous implementation ran \code{message("key is set to: ", key)}, printing
 the supplied password to stderr on every call - from an exported function in
 a public repository, into any log that captured stderr. That is removed.
 
-\code{location_key} is retained for backwards compatibility and is now \strong{ignored}:
-the path comes from secretsR's legacy map, so a caller that passed a
-non-default directory now reads \code{../../keys/billomat.txt}. Resolution also
-goes through the seam, so this errors in a non-interactive session rather
-than blocking on a prompt nobody can answer.
+\code{location_key} is retained for backwards compatibility and is \strong{ignored}: the
+key comes from secretsR, from Secret Manager under \code{gsm} and from
+\code{SF_SECRET_STUDYFLIX_BILLOMAT_API_KEY} under \code{env}, and nothing asks for a
+password.
 }

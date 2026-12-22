@@ -7,16 +7,14 @@
 authentication_msgraph_sharepoint(args)
 }
 \arguments{
-\item{args}{FlowForce-Decryption-Key.}
+\item{args}{Ignored; kept so authentication_process() can call every service the same way.}
 }
 \value{
 Named list(tenant_id, client_id, client_secret, store_key,
 store_path, site_url).
 }
 \description{
-Decryptet die Konfiguration des delegierten SharePoint-Zugriffs (n8n-App):
-ein JSON mit tenant_id, client_id, client_secret, store_key, store_path,
-site_url. Unter dem \code{file}-Backend liegt das JSON als verschluesselter
-STRING, nicht als verschluesselte Datei, also ist es ein gewoehnliches
-\code{secret_get()}-Secret trotz strukturierter Inhalte.
+Resolves the configuration of the delegated SharePoint access (n8n app): one
+JSON string secret with tenant_id, client_id, client_secret, store_key,
+store_path and site_url.
 }

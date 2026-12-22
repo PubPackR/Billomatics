@@ -17,8 +17,9 @@ authentication_process(
 \item{needed_services}{Character vector of service names to authenticate.
 Default includes common services like \code{"billomat"}, \code{"crm"}, \code{"google sheet"}, etc.}
 
-\item{args}{A list of arguments (e.g., API keys, tokens, credentials) for each service,
-usually populated from FlowForce job parameters or Shiny keys.}
+\item{args}{Ignored by every service: secrets come from secretsR, which needs
+no password since its file backend was removed. Kept so existing callers,
+which pass FlowForce job parameters or Shiny keys, keep working.}
 }
 \value{
 A named list containing authentication results or \code{NA} for unsupported services.

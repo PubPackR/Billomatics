@@ -19,8 +19,9 @@
 #'
 #' @param needed_services Character vector of service names to authenticate.
 #' Default includes common services like \code{"billomat"}, \code{"crm"}, \code{"google sheet"}, etc.
-#' @param args A list of arguments (e.g., API keys, tokens, credentials) for each service,
-#' usually populated from FlowForce job parameters or Shiny keys.
+#' @param args Ignored by every service: secrets come from secretsR, which needs
+#' no password since its file backend was removed. Kept so existing callers,
+#' which pass FlowForce job parameters or Shiny keys, keep working.
 #'
 #' @return A named list containing authentication results or \code{NA} for unsupported services.
 #'
@@ -89,54 +90,42 @@ authentication_process <- function(needed_services = c("billomat", "crm", "crm_l
 #'
 #' Element `[1]` is NOT a copy of the API key. It is the data-encryption key for
 #' `base-data/` RDS files and the shinymanager SQLite stores, and roughly 49
-#' call sites across the organisation depend on it. Under the `file` backend it
-#' is the password the caller supplied, which is what those call sites receive
-#' today; under `gsm` it is the stored secret
-#' `studyflix-legacy-data-key-billomat`.
+#' call sites across the organisation depend on it. Under `gsm` and `env` it is
+#' the stored secret `studyflix-legacy-data-key-billomat`; under the removed
+#' file backend it was the password the caller supplied. `args` is ignored.
 #'
-#' The password is resolved ONCE and threaded into both calls, so the two
-#' elements always derive from the same string. Resolving twice would let an
-#' operator who types differently on a second prompt receive a data key that
-#' silently does not match the credential.
-#'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return `character[2]`: the legacy data key, then the Billomat API key.
 authentication_billomat <- function(args) {
   # ---- start ---- #
-  prompt <- "Enter the password for Billomat-DB: "
-  key <- billomatics_file_key_or_null(args, prompt)
-  c(billomatics_legacy_data_key("billomat", args, key = key, prompt = prompt),
-    billomatics_secret("studyflix-billomat-api-key", args, prompt, key = key))
+  c(billomatics_legacy_data_key("billomat"),
+    billomatics_secret("studyflix-billomat-api-key"))
 }
 #' authentication_crm
 #'
 #' Resolves the CRM API key.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_crm <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-crm-api-key", args,
-                     "Bitte Decryption_Key fuer CRM eingeben: ")
+  billomatics_secret("studyflix-crm-api-key")
 }
 #' authentication_crm_lm
 #'
 #' Resolves the CRM Lead-Management API key.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_crm_lm <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-crm-lm-api-key", args,
-                     "Bitte Decryption_Key fuer CRM LM eingeben: ")
+  billomatics_secret("studyflix-crm-lm-api-key")
 }
 #' authentication_GSheet
 #'
@@ -154,12 +143,11 @@ authentication_crm_lm <- function(args) {
 #' NULL REMOVES the element - a 22-service call would come back with 18 entries
 #' and every caller using length() or names() would change behaviour silently.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The string "OK". Signals an error if authentication fails.
 authentication_GSheet <- function(args) {
   # ---- start ---- #
-  json <- billomatics_sa_json("studyflix-gsheets-service-account", args,
-                              "Enter the password for Google Sheets: ")
+  json <- billomatics_sa_json("studyflix-gsheets-service-account")
   googlesheets4::gs4_auth(path = json)
   "OK"
 }
@@ -178,18 +166,16 @@ authentication_GSheet <- function(args) {
 #' "google sheet" call after this one gives googlesheets4 a token with only the
 #' Sheets scope.
 #'
-#' Not part of the default `needed_services` of authentication_process(): a
-#' caller relying on the default list passes no argument for it, so it would
-#' run with an NA argument and fail without a password. Request it by name.
+#' Not part of the default `needed_services` of authentication_process():
+#' request it by name.
 #'
 #' Returns the sentinel "OK" for the same reason as authentication_GSheet.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The string "OK". Signals an error if authentication fails.
 authentication_GDrive <- function(args) {
   # ---- start ---- #
-  json <- billomatics_sa_json("studyflix-gsheets-service-account", args,
-                              "Enter the password for Google Sheets: ")
+  json <- billomatics_sa_json("studyflix-gsheets-service-account")
   # The scope repeats googledrive's default on purpose: removing permissions
   # needs the full Drive scope, and a changed default must not narrow it.
   googledrive::drive_auth(path = json,
@@ -210,76 +196,65 @@ authentication_GDrive <- function(args) {
 #' `keys$asana[2]`. Dropping it would move the token to `[1]` and hand every
 #' one of them `NA` as their token.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return `character[2]`: `NA`, then the Asana access token.
 authentication_asana <- function(args) {
   # ---- start ---- #
   c(NA_character_,
-    billomatics_secret("studyflix-asana-token", args,
-                       "Enter the password for Asana: "))
+    billomatics_secret("studyflix-asana-token"))
 }
 #' authentication_msgraph
 #'
 #' Resolves the MSGraph app secret.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_msgraph <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-msgraph-secret", args,
-                     "Bitte Decryption_Key fuer MSGraph eingeben: ")
+  billomatics_secret("studyflix-msgraph-secret")
 }
 #' authentication_msgraph_scoped_app
 #'
 #' Resolves the client secret of the scoped app-only MSGraph app.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_msgraph_scoped_app <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-msgraph-scoped-app-secret", args,
-                     "Bitte Decryption_Key fuer MSGraph Scoped App eingeben: ")
+  billomatics_secret("studyflix-msgraph-scoped-app-secret")
 }
 #' authentication_msgraph_delegated
 #'
-#' Decryptet Delegated-App-Secret und Store-Key des Service-Account-Wegs. Beide
-#' teilen sich unter dem `file`-Backend ein Passwort, das einmal aufgeloest und
-#' an beide Aufrufe durchgereicht wird.
+#' Resolves the client secret of the delegated MSGraph app and the key of its
+#' token store.
 #'
-#' @param args FlowForce-Decryption-Key.
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return Named list(client_secret, store_key).
 authentication_msgraph_delegated <- function(args) {
   # ---- start ---- #
-  prompt <- "Bitte Decryption_Key fuer MSGraph Delegated eingeben: "
-  key <- billomatics_file_key_or_null(args, prompt)
   list(
-    client_secret = billomatics_secret("studyflix-msgraph-delegated-secret", args, prompt, key = key),
-    store_key     = billomatics_secret("studyflix-msgraph-delegated-storekey", args, prompt, key = key)
+    client_secret = billomatics_secret("studyflix-msgraph-delegated-secret"),
+    store_key     = billomatics_secret("studyflix-msgraph-delegated-storekey")
   )
 }
 #' authentication_msgraph_sharepoint
 #'
-#' Decryptet die Konfiguration des delegierten SharePoint-Zugriffs (n8n-App):
-#' ein JSON mit tenant_id, client_id, client_secret, store_key, store_path,
-#' site_url. Unter dem `file`-Backend liegt das JSON als verschluesselter
-#' STRING, nicht als verschluesselte Datei, also ist es ein gewoehnliches
-#' `secret_get()`-Secret trotz strukturierter Inhalte.
+#' Resolves the configuration of the delegated SharePoint access (n8n app): one
+#' JSON string secret with tenant_id, client_id, client_secret, store_key,
+#' store_path and site_url.
 #'
-#' @param args FlowForce-Decryption-Key.
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return Named list(tenant_id, client_id, client_secret, store_key,
 #'   store_path, site_url).
 authentication_msgraph_sharepoint <- function(args) {
   # ---- start ---- #
-  json <- billomatics_secret("studyflix-msgraph-sharepoint-config", args,
-                             "Bitte Decryption_Key fuer MSGraph SharePoint eingeben: ")
+  json <- billomatics_secret("studyflix-msgraph-sharepoint-config")
   auth <- billomatics_parse_json(json, "studyflix-msgraph-sharepoint-config")
   required <- c("tenant_id", "client_id", "client_secret",
                 "store_key", "store_path", "site_url")
@@ -296,16 +271,14 @@ authentication_msgraph_sharepoint <- function(args) {
 #'
 #' Resolves the Brevo SMTP key.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_brevo <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-brevo-smtp-key", args,
-                     "Bitte Decryption_Key fuer Brevo eingeben: ")
+  billomatics_secret("studyflix-brevo-smtp-key")
 }
 #' authentication_Google_Analytics
 #'
@@ -323,12 +296,11 @@ authentication_brevo <- function(args) {
 #' NULL REMOVES the element - a 22-service call would come back with 18 entries
 #' and every caller using length() or names() would change behaviour silently.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The string "OK". Signals an error if authentication fails.
 authentication_Google_Analytics <- function(args) {
   # ---- start ---- #
-  json <- billomatics_sa_json("studyflix-google-analytics-service-account", args,
-                              "Enter the password for Google Analytics: ")
+  json <- billomatics_sa_json("studyflix-google-analytics-service-account")
   googleAuthR::gar_auth_service(json_file = json)
   "OK"
 }
@@ -336,16 +308,14 @@ authentication_Google_Analytics <- function(args) {
 #'
 #' Resolves the Bonus-DB key.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_bonus_db <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-bonusdb-key", args,
-                     "Bitte Decryption_Key fuer Bonus DB eingeben: ")
+  billomatics_secret("studyflix-bonusdb-key")
 }
 #' authentication_Google_BigQuery
 #'
@@ -365,15 +335,14 @@ authentication_bonus_db <- function(args) {
 #' NULL REMOVES the element - a 22-service call would come back with 18 entries
 #' and every caller using length() or names() would change behaviour silently.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The string "OK". Signals an error if authentication fails.
 authentication_Google_BigQuery <- function(args) {
   # ---- start ---- #
-  # Checked before the decrypt, so a credential is not decrypted just to be
-  # discarded when the package turns out to be absent.
+  # Checked before the secret is fetched, so a credential is not fetched just
+  # to be discarded when the package turns out to be absent.
   billomatics_require("bigrquery")
-  json <- billomatics_sa_json("studyflix-bigquery-gsc-service-account", args,
-                              "Enter the password for BigQuery: ")
+  json <- billomatics_sa_json("studyflix-bigquery-gsc-service-account")
   bigrquery::bq_auth(path = json)
   "OK"
 }
@@ -396,13 +365,12 @@ authentication_Google_BigQuery <- function(args) {
 #' NULL REMOVES the element - a 22-service call would come back with 18 entries
 #' and every caller using length() or names() would change behaviour silently.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The string "OK". Signals an error if authentication fails.
 authentication_Google_BigQuery_GA4 <- function(args) {
   # ---- start ---- #
   billomatics_require("bigrquery")
-  json <- billomatics_sa_json("studyflix-bigquery-ga4-service-account", args,
-                              "Enter the password for BigQuery GA4: ")
+  json <- billomatics_sa_json("studyflix-bigquery-ga4-service-account")
   googleAuthR::gar_auth_service(
     json_file = json,
     scope     = "https://www.googleapis.com/auth/bigquery"
@@ -417,16 +385,14 @@ authentication_Google_BigQuery_GA4 <- function(args) {
 #'
 #' Resolves the CleverReach REST API token.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_cleverreach <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-cleverreach-token", args,
-                     "Bitte Decryption_Key fuer CleverReach eingeben: ")
+  billomatics_secret("studyflix-cleverreach-token")
 }
 #' authentication_postgresql
 #'
@@ -434,137 +400,101 @@ authentication_cleverreach <- function(args) {
 #' `c(password, user, dbname, host, port)` - the order documented at
 #' `postgres_connect.R:882-886`.
 #'
-#' The backends store this asymmetrically. GSM holds ONE JSON secret; the legacy
-#' folder holds the password in `postgresql_key.txt` and
-#' `"user, dbname, host, port"` in `postgresql_server.txt`. secretsR
-#' deliberately does not compose them - doing so would mean inventing the GSM
-#' payload format inside the credential package - so the composition lives here.
+#' The connection is ONE JSON secret, `studyflix-postgresql-connection`, under
+#' `gsm` and `env` alike. secretsR deliberately does not compose it - doing so
+#' would mean inventing the payload format inside the credential package - so
+#' the composition lives here. `args` is ignored. The two files of the removed
+#' file backend went with it, and so did the German placeholder pair an
+#' interactive session off gsm used to get instead of credentials.
 #'
-#' @param args Additional input parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return `character[5]`: password, user, dbname, host, port.
 authentication_postgresql <- function(args) {
   # ---- start ---- #
-  gsm <- billomatics_on_gsm()
-
-  if (!gsm && billomatics_interactive() && is.null(billomatics_file_key(args))) {
-    # Unchanged: production credentials are not needed for local development.
-    print("Postgres-Key wird lokal nicht ben\u00f6tigt")
-    return(c("Postgres-Credentials werden lokal nicht ben\u00f6tigt",
-             "Postgres-Server-Info wird lokal nicht ben\u00f6tigt"))
+  name <- "studyflix-postgresql-connection"
+  conn <- billomatics_parse_json(billomatics_secret(name), name)
+  required <- c("password", "user", "dbname", "host", "port")
+  missing <- setdiff(required, names(conn))
+  if (length(missing)) {
+    stop("studyflix-postgresql-connection is missing: ",
+         paste(missing, collapse = ", "), call. = FALSE)
   }
-
-  if (gsm) {
-    conn <- billomatics_parse_json(
-      billomatics_gsm_secret("studyflix-postgresql-connection"),
-      "studyflix-postgresql-connection"
-    )
-    required <- c("password", "user", "dbname", "host", "port")
-    missing <- setdiff(required, names(conn))
-    if (length(missing)) {
-      stop("studyflix-postgresql-connection is missing: ",
-           paste(missing, collapse = ", "), call. = FALSE)
-    }
-    # Assert the COMPOSED result, not the input. The names check above passes
-    # for a field that is present-but-null, and c() drops NULL without a word:
-    #   {"...","port":null} -> names complete -> c(...) is length 4
-    # That is the same defect the file branch guards against twenty lines below,
-    # and this is the branch that becomes the default at cutover.
-    # simplifyVector = TRUE opens the same door from the other end: an
-    # array-valued field flattens into extra elements.
-    # Per-field arity BEFORE composing. The composed-length check alone is not
-    # sufficient: one array-valued field compensates for one null one.
-    #   {"password":["pw1","pw2"], ..., "port":null}
-    # composes to five elements -- c("pw1","pw2","u","db","h") -- so the length
-    # guard passes while the password is split and the port is gone.
-    # simplifyVector = TRUE is what turns a JSON array into that vector.
-    bad <- required[vapply(required, function(f) length(conn[[f]]) != 1L, logical(1))]
-    if (length(bad)) {
-      stop("studyflix-postgresql-connection has non-scalar field(s): ",
-           paste(bad, collapse = ", "), call. = FALSE)
-    }
-    out <- as.character(c(conn$password, conn$user, conn$dbname,
-                          conn$host, conn$port))
-    if (length(out) != 5L) {
-      stop(sprintf(paste0("studyflix-postgresql-connection composed to %d fields, ",
-                          "expected 5 (password, user, dbname, host, port)"),
-                   length(out)), call. = FALSE)
-    }
-    return(out)
+  # Assert the COMPOSED result, not the input. The names check above passes
+  # for a field that is present-but-null, and c() drops NULL without a word:
+  #   {"...","port":null} -> names complete -> c(...) is length 4
+  # simplifyVector = TRUE opens the same door from the other end: an
+  # array-valued field flattens into extra elements.
+  # Per-field arity BEFORE composing. The composed-length check alone is not
+  # sufficient: one array-valued field compensates for one null one.
+  #   {"password":["pw1","pw2"], ..., "port":null}
+  # composes to five elements -- c("pw1","pw2","u","db","h") -- so the length
+  # guard passes while the password is split and the port is gone.
+  # simplifyVector = TRUE is what turns a JSON array into that vector.
+  bad <- required[vapply(required, function(f) length(conn[[f]]) != 1L, logical(1))]
+  if (length(bad)) {
+    stop("studyflix-postgresql-connection has non-scalar field(s): ",
+         paste(bad, collapse = ", "), call. = FALSE)
   }
-
-  prompt <- "Bitte Decryption_Key fuer PostgreSQL eingeben: "
-  key <- billomatics_resolve_key(args, prompt)
-  credentials <- billomatics_secret("file:postgresql-credentials", args, prompt, key = key)
-  server_info <- strsplit(
-    billomatics_secret("file:postgresql-server", args, prompt, key = key),
-    ", ", fixed = TRUE
-  )[[1]]
-  if (length(server_info) != 4L) {
-    stop(sprintf("postgresql_server.txt decrypted to %d fields, expected 4 (user, dbname, host, port)",
-                 length(server_info)), call. = FALSE)
+  out <- as.character(c(conn$password, conn$user, conn$dbname,
+                        conn$host, conn$port))
+  if (length(out) != 5L) {
+    stop(sprintf(paste0("studyflix-postgresql-connection composed to %d fields, ",
+                        "expected 5 (password, user, dbname, host, port)"),
+                 length(out)), call. = FALSE)
   }
-  c(credentials, server_info)
+  out
 }
 #' authentication_gemini
 #'
 #' Resolves the Gemini API key.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_gemini <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-gemini-api-key", args,
-                     "Bitte Decryption_Key fuer Gemini eingeben: ")
+  billomatics_secret("studyflix-gemini-api-key")
 }
 #' authentication_openrouter
 #'
 #' Resolves the OpenRouter API key.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_openrouter <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-openrouter-api-key", args,
-                     "Bitte Decryption_Key fuer OpenRouter eingeben: ")
+  billomatics_secret("studyflix-openrouter-api-key")
 }
 #' authentication_openai_admin
 #'
 #' Resolves the OpenAI Admin API key.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_openai_admin <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-openai-admin-api-key", args,
-                     "Bitte Decryption_Key fuer OpenAI Admin eingeben: ")
+  billomatics_secret("studyflix-openai-admin-api-key")
 }
 
 #' authentication_personio
 #'
 #' This function handles the authentication for the Personio API.
-#' It decrypts the client_id and client_secret, then requests an access token from the Personio API.
-#' It supports manual decryption key input as well as FlowForce arguments.
+#' It resolves the client_id and client_secret, then requests an access token from the Personio API.
 #'
-#' @param args Additional input parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return Named list containing decrypted client_id, client_secret, and access_token
 authentication_personio <- function(args) {
   # ---- start ---- #
-  prompt <- "Bitte Decryption_Key fuer Personio eingeben: "
-  key <- billomatics_file_key_or_null(args, prompt)
-  client_id     <- billomatics_secret("studyflix-personio-client-id", args, prompt, key = key)
-  client_secret <- billomatics_secret("studyflix-personio-client-secret", args, prompt, key = key)
+  client_id     <- billomatics_secret("studyflix-personio-client-id")
+  client_secret <- billomatics_secret("studyflix-personio-client-secret")
 
   # Erstelle den Request Body als JSON
   request_body <- jsonlite::toJSON(list(
@@ -606,29 +536,25 @@ authentication_personio <- function(args) {
 #'
 #' Resolves the GitHub personal access token.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_github <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-github-token", args,
-                     "Bitte Decryption_Key fuer GitHub eingeben: ")
+  billomatics_secret("studyflix-github-token")
 }
 #' authentication_metabase
 #'
 #' Resolves the Metabase API key.
 #'
-#' Under the `file` backend the password arrives through `args` exactly as
-#' before; under `gsm` it is ignored and Application Default Credentials are
-#' used.
+#' `args` is ignored: secretsR resolves the secret from Secret Manager under
+#' `gsm` and from an `SF_SECRET_*` variable under `env`.
 #'
-#' @param args Additional Input Parameter, only needed through FlowForce Job
+#' @param args Ignored; kept so authentication_process() can call every service the same way.
 #' @return The credential as a character scalar.
 authentication_metabase <- function(args) {
   # ---- start ---- #
-  billomatics_secret("studyflix-metabase-api-key", args,
-                     "Bitte Decryption_Key fuer Metabase eingeben: ")
+  billomatics_secret("studyflix-metabase-api-key")
 }

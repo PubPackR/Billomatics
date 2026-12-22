@@ -7,7 +7,7 @@
 authentication_crm(args)
 }
 \arguments{
-\item{args}{Additional Input Parameter, only needed through FlowForce Job}
+\item{args}{Ignored; kept so authentication_process() can call every service the same way.}
 }
 \value{
 The credential as a character scalar.
@@ -16,7 +16,6 @@ The credential as a character scalar.
 Resolves the CRM API key.
 }
 \details{
-Under the \code{file} backend the password arrives through \code{args} exactly as
-before; under \code{gsm} it is ignored and Application Default Credentials are
-used.
+\code{args} is ignored: secretsR resolves the secret from Secret Manager under
+\code{gsm} and from an \verb{SF_SECRET_*} variable under \code{env}.
 }

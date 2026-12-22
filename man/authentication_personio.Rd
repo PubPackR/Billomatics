@@ -7,13 +7,12 @@
 authentication_personio(args)
 }
 \arguments{
-\item{args}{Additional input parameter, only needed through FlowForce Job}
+\item{args}{Ignored; kept so authentication_process() can call every service the same way.}
 }
 \value{
 Named list containing decrypted client_id, client_secret, and access_token
 }
 \description{
 This function handles the authentication for the Personio API.
-It decrypts the client_id and client_secret, then requests an access token from the Personio API.
-It supports manual decryption key input as well as FlowForce arguments.
+It resolves the client_id and client_secret, then requests an access token from the Personio API.
 }
