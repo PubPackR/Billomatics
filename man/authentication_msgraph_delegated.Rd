@@ -7,13 +7,12 @@
 authentication_msgraph_delegated(args)
 }
 \arguments{
-\item{args}{FlowForce-Decryption-Key.}
+\item{args}{Ignored; kept so authentication_process() can call every service the same way.}
 }
 \value{
 Named list(client_secret, store_key).
 }
 \description{
-Decryptet Delegated-App-Secret und Store-Key des Service-Account-Wegs. Beide
-teilen sich unter dem \code{file}-Backend ein Passwort, das einmal aufgeloest und
-an beide Aufrufe durchgereicht wird.
+Resolves the client secret of the delegated MSGraph app and the key of its
+token store.
 }

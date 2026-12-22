@@ -7,7 +7,7 @@
 authentication_postgresql(args)
 }
 \arguments{
-\item{args}{Additional input parameter, only needed through FlowForce Job}
+\item{args}{Ignored; kept so authentication_process() can call every service the same way.}
 }
 \value{
 \code{character[5]}: password, user, dbname, host, port.
@@ -18,9 +18,10 @@ Returns the connection vector \code{postgres_connect()} consumes:
 \code{postgres_connect.R:882-886}.
 }
 \details{
-The backends store this asymmetrically. GSM holds ONE JSON secret; the legacy
-folder holds the password in \code{postgresql_key.txt} and
-\code{"user, dbname, host, port"} in \code{postgresql_server.txt}. secretsR
-deliberately does not compose them - doing so would mean inventing the GSM
-payload format inside the credential package - so the composition lives here.
+The connection is ONE JSON secret, \code{studyflix-postgresql-connection}, under
+\code{gsm} and \code{env} alike. secretsR deliberately does not compose it - doing so
+would mean inventing the payload format inside the credential package - so
+the composition lives here. \code{args} is ignored. The two files of the removed
+file backend went with it, and so did the German placeholder pair an
+interactive session off gsm used to get instead of credentials.
 }

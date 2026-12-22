@@ -1,39 +1,3 @@
-test_that("billomatics_file_key normalises every shape args arrives in", {
-  # FlowForce: commandArgs() gives a character vector, so args[pos] is character[1].
-  expect_identical(billomatics_file_key("pw"), "pw")
-  # Shiny: args is list(shinymanager::custom_access_keys_2(...)), so args[pos]
-  # is a length-1 LIST. secret_get() validates file_key as a character scalar
-  # and rejects a list outright.
-  expect_identical(billomatics_file_key(list("pw")), "pw")
-  expect_null(billomatics_file_key(character(0)))
-  expect_null(billomatics_file_key(NA_character_))
-  expect_null(billomatics_file_key(NULL))
-  expect_null(billomatics_file_key(list()))
-  expect_null(billomatics_file_key(""))
-  # The realistic Shiny miss: needed_services longer than the supplied keys, so
-  # args[pos] is list(NULL). This is the shape most likely to occur in
-  # production and it went untested through three drafts of the plan.
-  expect_null(billomatics_file_key(list(NULL)))
-  expect_null(billomatics_file_key(list(NA_character_)))
-})
-
-test_that("billomatics_secret passes the per-call key to the file backend", {
-  seen <- NULL
-  local_mocked_bindings(
-    secret_get = function(name, version = "latest", file_key = NULL) {
-      seen <<- list(name = name, file_key = file_key)
-      "value"
-    },
-    secret_backend = function() "file",
-    .package = "secretsR"
-  )
-  expect_identical(billomatics_secret("studyflix-crm-api-key", "pw"), "value")
-  expect_identical(seen$name, "studyflix-crm-api-key")
-  # Per call, never a process-wide SF_SECRET_FILE_KEY: each service has its own
-  # password (design 3.3).
-  expect_identical(seen$file_key, "pw")
-})
-
 test_that("billomatics_secret does not prompt under the gsm backend", {
   # The mock returns a constant keyed on nothing, so it also has to ASSERT the
   # requested name -- otherwise a mutation that requests the wrong secret is
@@ -53,34 +17,8 @@ test_that("billomatics_secret does not prompt under the gsm backend", {
     getPass = function(msg) stop("must not prompt under gsm"),
     .package = "getPass"
   )
-  expect_identical(billomatics_secret("studyflix-crm-api-key", NULL), "value")
+  expect_identical(billomatics_secret("studyflix-crm-api-key"), "value")
   expect_identical(asked, "studyflix-crm-api-key")
-})
-
-test_that("a key resolved once is reused, not prompted for twice", {
-  # The defect this guards: billomat derives element [1] and the API key from
-  # the same password. Two prompts means an operator who types
-  # differently the second time gets a data key that does not match the
-  # credential, and nothing detects it.
-  prompts <- 0L
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(billomatics_interactive = function() TRUE)
-  local_mocked_bindings(
-    getPass = function(msg) {
-      prompts <<- prompts + 1L
-      "typed"
-    },
-    .package = "getPass"
-  )
-  expect_identical(billomatics_resolve_key(NULL, "enter: "), "typed")
-  expect_identical(prompts, 1L)
-})
-
-test_that("a missing key in a non-interactive session errors instead of hanging", {
-  # getPass() blocks on stdin forever in a FlowForce job. Crash instead.
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(billomatics_interactive = function() FALSE)
-  expect_error(billomatics_resolve_key(NULL, "enter: "), "not interactive")
 })
 
 test_that("billomatics_parse_json never puts the payload in the error", {
@@ -100,47 +38,11 @@ test_that("billomatics_legacy_data_key rejects an unknown key and picks the righ
     secret_get = function(name, version = "latest", file_key = NULL) name,
     .package = "secretsR"
   )
-  expect_identical(billomatics_legacy_data_key("billomat", NULL),
+  expect_identical(billomatics_legacy_data_key("billomat"),
                    "studyflix-legacy-data-key-billomat")
   # The asana data key is retired: asking for it is an error.
-  expect_error(billomatics_legacy_data_key("asana", NULL), "unknown legacy data key")
-  expect_error(billomatics_legacy_data_key("crm", NULL), "unknown legacy data key")
-})
-
-test_that("billomatics_sa_json decrypts into a private directory that is removed", {
-  skip_if_not_installed("safer")
-  plain <- withr::local_tempfile(fileext = ".json")
-  writeLines('{"type":"service_account"}', plain)
-  enc <- withr::local_tempfile(fileext = ".bin")
-  # safer::decrypt_file() asserts !file.exists(outfile), so the implementation
-  # must NOT pre-create the target. That assertion is why the previous design
-  # failed 100% of the time.
-  safer::encrypt_file(infile = plain, key = "pw", outfile = enc)
-
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(billomatics_sa_encrypted_path = function(name) enc)
-  seen_dir <- NULL
-  local_mocked_bindings(
-    billomatics_sa_dir = function() {
-      seen_dir <<- file.path(tempdir(), paste0("sa-test-", as.integer(runif(1) * 1e6)))
-      dir.create(seen_dir, mode = "0700")
-      seen_dir
-    }
-  )
-  out <- billomatics_sa_json("studyflix-gsheets-service-account", "pw")
-  expect_match(out, "service_account", fixed = TRUE)
-  # Assert on the specific directory, not a tempdir() glob: a glob fails on any
-  # unrelated leftover in the session's tempdir.
-  expect_false(dir.exists(seen_dir))
-})
-
-test_that("billomatics_sa_encrypted_path covers exactly the four blob services", {
-  expect_match(billomatics_sa_encrypted_path("studyflix-gsheets-service-account"),
-               "encrypted_google_sheets.bin", fixed = TRUE)
-  expect_match(billomatics_sa_encrypted_path("studyflix-bigquery-ga4-service-account"),
-               "encrypted_ga4_bigquery.bin", fixed = TRUE)
-  expect_error(billomatics_sa_encrypted_path("studyflix-crm-api-key"),
-               "unknown service-account secret")
+  expect_error(billomatics_legacy_data_key("asana"), "unknown legacy data key")
+  expect_error(billomatics_legacy_data_key("crm"), "unknown legacy data key")
 })
 
 test_that("billomatics_require errors actionably for an absent optional package", {
@@ -164,13 +66,13 @@ test_that("get_billomatApiKey never prints the password", {
   # The previous implementation ran message("key is set to: ", key) -- the
   # password, on stderr, on every call, from an EXPORTED function in a public
   # repository. That is the single most direct credential leak in the package.
-  local_mocked_bindings(billomatics_secret = function(name, args, prompt = "", key = NULL) "apikey")
+  local_mocked_bindings(billomatics_secret = function(name) "apikey")
   expect_silent(out <- get_billomatApiKey("../../keys"))
   expect_identical(out, "apikey")
 })
 
 test_that("get_billomatApiKey returns invisibly, as it always did", {
-  local_mocked_bindings(billomatics_secret = function(name, args, prompt = "", key = NULL) "apikey")
+  local_mocked_bindings(billomatics_secret = function(name) "apikey")
   expect_invisible(get_billomatApiKey())
 })
 
@@ -246,11 +148,7 @@ test_that("billomatics_sa_json reads the secret directly under gsm", {
     },
     .package = "secretsR"
   )
-  # Under gsm nothing should touch the legacy encrypted-file path at all.
-  local_mocked_bindings(
-    billomatics_sa_encrypted_path = function(name) stop("must not resolve a keys/ path under gsm")
-  )
-  out <- billomatics_sa_json("studyflix-gsheets-service-account", NULL)
+  out <- billomatics_sa_json("studyflix-gsheets-service-account")
   expect_identical(seen, "studyflix-gsheets-service-account")
   expect_identical(out, '{"type":"service_account"}')
 })
@@ -258,11 +156,10 @@ test_that("billomatics_sa_json reads the secret directly under gsm", {
 # --- the seams themselves -----------------------------------------------------
 
 test_that("billomatics_interactive() really is interactive()", {
-  # The seam is mocked at eight sites and was asserted at none, so mutating its
+  # The seam is mocked at several sites and was asserted at none, so mutating its
   # body to a literal TRUE left the whole suite green. In production that means
-  # a FlowForce job reaching getPass::getPass() and blocking on stdin forever --
-  # exactly the failure the seam exists to prevent. This one line is the only
-  # assertion that can pin it.
+  # a FlowForce job's failed sanity check only logged, never written to the DB
+  # or Asana. This one line is the only assertion that can pin it.
   expect_identical(billomatics_interactive(), interactive())
 })
 
@@ -319,40 +216,15 @@ test_that("valid JSON that is not a service account is refused", {
   expect_error(billomatics_validate_sa_json('{"project_id":"p"}', "n"), "absent")
 })
 
-test_that("a malformed payload is caught INSIDE billomatics_sa_json, gsm branch", {
+test_that("a malformed payload is caught INSIDE billomatics_sa_json", {
   # The direct-call tests above do not pin the fix: reverting both call sites in
   # billomatics_sa_json() -- i.e. undoing it entirely -- left the whole suite
   # green, because nothing exercised the guard through the function that uses it.
   # That is the same mutation-invisibility this guard was added to remove.
-  local_mocked_bindings(billomatics_on_gsm = function() TRUE)
   local_mocked_bindings(
-    billomatics_gsm_secret = function(name, version = "latest") {
-      "-----BEGIN PRIVATE KEY-----SUPER-SECRET-abc123"
-    }
+    billomatics_secret = function(name) "-----BEGIN PRIVATE KEY-----SUPER-SECRET-abc123"
   )
-  msg <- tryCatch(billomatics_sa_json("studyflix-gsheets-service-account", NA),
+  msg <- tryCatch(billomatics_sa_json("studyflix-gsheets-service-account"),
                   error = conditionMessage)
   expect_false(grepl("SUPER-SECRET-abc123", msg, fixed = TRUE))
 })
-
-test_that("a malformed payload is caught INSIDE billomatics_sa_json, file branch", {
-  skip_if_not_installed("safer")
-  plain <- withr::local_tempfile(fileext = ".json")
-  writeLines("-----BEGIN PRIVATE KEY-----SUPER-SECRET-abc123", plain)
-  enc <- withr::local_tempfile(fileext = ".bin")
-  safer::encrypt_file(infile = plain, key = "pw", outfile = enc)
-
-  local_mocked_bindings(secret_backend = function() "file", .package = "secretsR")
-  local_mocked_bindings(billomatics_sa_encrypted_path = function(name) enc)
-  local_mocked_bindings(
-    billomatics_sa_dir = function() {
-      d <- file.path(tempdir(), paste0("sa-test-", as.integer(runif(1) * 1e6)))
-      dir.create(d, mode = "0700")
-      d
-    }
-  )
-  msg <- tryCatch(billomatics_sa_json("studyflix-gsheets-service-account", "pw"),
-                  error = conditionMessage)
-  expect_false(grepl("SUPER-SECRET-abc123", msg, fixed = TRUE))
-})
-

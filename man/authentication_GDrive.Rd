@@ -7,7 +7,7 @@
 authentication_GDrive(args)
 }
 \arguments{
-\item{args}{Additional Input Parameter, only needed through FlowForce Job}
+\item{args}{Ignored; kept so authentication_process() can call every service the same way.}
 }
 \value{
 The string "OK". Signals an error if authentication fails.
@@ -27,9 +27,8 @@ covers the sheets. Requesting both fetches the same secret twice, and a
 "google sheet" call after this one gives googlesheets4 a token with only the
 Sheets scope.
 
-Not part of the default \code{needed_services} of authentication_process(): a
-caller relying on the default list passes no argument for it, so it would
-run with an NA argument and fail without a password. Request it by name.
+Not part of the default \code{needed_services} of authentication_process():
+request it by name.
 
 Returns the sentinel "OK" for the same reason as authentication_GSheet.
 }

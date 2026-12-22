@@ -7,7 +7,7 @@
 authentication_Google_BigQuery(args)
 }
 \arguments{
-\item{args}{Additional Input Parameter, only needed through FlowForce Job}
+\item{args}{Ignored; kept so authentication_process() can call every service the same way.}
 }
 \value{
 The string "OK". Signals an error if authentication fails.
