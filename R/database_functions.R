@@ -253,6 +253,16 @@ postgres_upsert_data <- function(con, schema, table, data,
     ""
   }
 
+  # Everything is quoted before the transaction: con may be a pool, and quoting through it inside the
+  # transaction would take a second connection from it
+  insert_cols <- paste(quote_col(colnames_data), collapse = ", ")
+  conflict_cols <- paste(quote_col(match_cols), collapse = ", ")
+  # Bedingung für den JOIN bauen (timestamps cast back, as in the INSERT)
+  join_condition <- paste(
+    paste0("t.", quote_col(match_cols), " = ", vapply(match_cols, cast_col, character(1), prefix = "temp.")),
+    collapse = " AND "
+  )
+
   # The temporary tables, the INSERT and the DELETE run on one connection in one transaction: a
   # failing DELETE takes the INSERT back with it, and the rollback removes the temporary tables too
   write <- function(conn) {
@@ -264,10 +274,10 @@ postgres_upsert_data <- function(con, schema, table, data,
 
     # Die endgültige SQL-Abfrage zusammenstellen
     query <- glue::glue("
-      INSERT INTO {full_table} ({paste(quote_col(colnames_data), collapse = ', ')})
+      INSERT INTO {full_table} ({insert_cols})
       SELECT {paste(select_cols, collapse = ', ')}
       FROM {DBI::dbQuoteIdentifier(conn, temp_table)}
-      ON CONFLICT ({paste(quote_col(match_cols), collapse = ', ')})
+      ON CONFLICT ({conflict_cols})
       {conflict_action}
       {returning_clause};
     ")
@@ -300,12 +310,6 @@ postgres_upsert_data <- function(con, schema, table, data,
       # Temporäre Tabelle erstellen und befüllen (mit konvertierten Daten)
       delete_data <- unique(data_for_write[match_cols])
       DBI::dbWriteTable(conn, temp_table, delete_data, temporary = TRUE, overwrite = TRUE)
-
-      # Bedingung für den JOIN bauen (timestamps cast back, as in the INSERT)
-      join_condition <- paste(
-        paste0("t.", quote_col(match_cols), " = ", vapply(match_cols, cast_col, character(1), prefix = "temp.")),
-        collapse = " AND "
-      )
 
       delete_query <- glue::glue("
         DELETE FROM {full_table} AS t

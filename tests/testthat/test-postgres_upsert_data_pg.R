@@ -117,6 +117,20 @@ test_that("through a pool the upsert returns its rows and leaves no temp table",
   expect_equal(upsert_temp_tables(db$con), temp_before)
 })
 
+test_that("through a pool the upsert needs one connection only", {
+  db <- local_test_schema()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text UNIQUE, v int)"))
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.t (k, v) VALUES ('old', 0)"))
+  # A pool that can lend no second connection while the transaction holds the first
+  test_pool <- local_test_pool(max_size = 1)
+
+  returned <- quiet_upsert(test_pool, db$schema, "t", data.frame(k = c("a", "b"), v = 1:2), match_cols = "k",
+                           delete_missing = TRUE, returning_cols = "k")
+
+  expect_setequal(returned$k, c("a", "b"))
+  expect_equal(stored_keys(db), c("a", "b"))
+})
+
 test_that("through a pool a failing delete_missing rolls the inserted rows back", {
   db <- local_test_schema()
   local_fk_blocked_table(db)

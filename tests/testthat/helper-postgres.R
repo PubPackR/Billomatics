@@ -22,11 +22,11 @@ local_test_schema <- function(env = parent.frame()) {
 
 # A pool on the same throwaway server, closed after the test. Call it after local_test_schema(),
 # which skips the test when no server is configured
-local_test_pool <- function(env = parent.frame()) {
+local_test_pool <- function(env = parent.frame(), max_size = Inf) {
   testthat::skip_if_not_installed("pool")
   test_pool <- pool::dbPool(RPostgres::Postgres(), host = "localhost",
                             port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")),
-                            user = "postgres", dbname = "postgres")
+                            user = "postgres", dbname = "postgres", maxSize = max_size)
   withr::defer(pool::poolClose(test_pool), envir = env)
   test_pool
 }
