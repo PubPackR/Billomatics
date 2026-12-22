@@ -43,7 +43,8 @@ custom_decrypt_db <- function(df, columns_to_decrypt, key = NULL) {
 #' Optionally, rows that no longer exist in the provided data frame can be deleted,
 #' and automatically generated IDs (e.g., serial) can be returned if requested.
 #'
-#' @param con An active database connection (e.g., created with `DBI::dbConnect()`).
+#' @param con An active database connection (e.g., created with `DBI::dbConnect()`), or a pool such as the one
+#'   `postgres_connect()` returns.
 #' @param schema The schema name in the database (e.g., "raw").
 #' @param table The table name (e.g., "my_table" or "raw.my_table").
 #' @param data A `data.frame` containing the data to be inserted or updated.
@@ -70,6 +71,10 @@ custom_decrypt_db <- function(df, columns_to_decrypt, key = NULL) {
 #'   precision, list columns for array columns as quoted array literals (NA elements become NULL), and column names
 #'   are quoted.
 #' - If `delete_missing = TRUE`, all entries not found in the current data based on `match_cols` will be deleted.
+#' - The temporary tables, the INSERT and the DELETE run on one connection in one transaction: if one of them fails,
+#'   nothing is written and no temporary table is left. On an RPostgres connection with a transaction already open
+#'   (e.g. inside `pool::poolWithTransaction()`), the upsert uses a savepoint instead: an error takes back only the
+#'   upsert, and its rows are committed with the caller's transaction.
 #'
 #' @examples
 #' \dontrun{
@@ -223,12 +228,6 @@ postgres_upsert_data <- function(con, schema, table, data,
     }
   }
 
-  # Temporäre Tabelle erstellen, um die Daten zu übertragen
-  temp_table <- paste0("temp_upsert_", format(Sys.time(), "%Y%m%d%H%M%S"), "_",
-                       round(as.numeric(Sys.time()) * 1000) %% 1000, "_",
-                       sample.int(999999, 1))
-  DBI::dbWriteTable(con, temp_table, data_for_write, temporary = TRUE, overwrite = TRUE)
-
   # SELECT-Spalten mit Casts für Array- und Zeitstempel-Typen erstellen
   select_cols <- vapply(colnames_data, cast_col, character(1), USE.NAMES = FALSE)
 
@@ -254,62 +253,80 @@ postgres_upsert_data <- function(con, schema, table, data,
     ""
   }
 
-  # Die endgültige SQL-Abfrage zusammenstellen
-  query <- glue::glue("
-    INSERT INTO {full_table} ({paste(quote_col(colnames_data), collapse = ', ')})
-    SELECT {paste(select_cols, collapse = ', ')}
-    FROM {DBI::dbQuoteIdentifier(con, temp_table)}
-    ON CONFLICT ({paste(quote_col(match_cols), collapse = ', ')})
-    {conflict_action}
-    {returning_clause};
-  ")
+  # Everything is quoted before the transaction: con may be a pool, and quoting through it inside the
+  # transaction would take a second connection from it
+  insert_cols <- paste(quote_col(colnames_data), collapse = ", ")
+  conflict_cols <- paste(quote_col(match_cols), collapse = ", ")
+  # Bedingung für den JOIN bauen (timestamps cast back, as in the INSERT)
+  join_condition <- paste(
+    paste0("t.", quote_col(match_cols), " = ", vapply(match_cols, cast_col, character(1), prefix = "temp.")),
+    collapse = " AND "
+  )
 
-  # Ausführen der Abfrage
-  returned_rows <- tryCatch({
-    if (is.null(returning_cols)) DBI::dbExecute(con, query) else DBI::dbGetQuery(con, query)
-  }, error = function(e) {
-    if (grepl("no unique or exclusion constraint matching the ON CONFLICT specification",
-              e$message)) {
-      stop(
-        "Fehler beim Upsert: F\u00fcr die angegebenen 'match_cols' existiert kein ",
-        "UNIQUE- oder PRIMARY KEY-Constraint.\n",
-        glue::glue("  CREATE UNIQUE INDEX ON {schema}.{table}({paste(match_cols, collapse = ', ')});\n")
-      )
-    } else {
-      stop("Fehler beim Upsert: ", e$message)
-    }
-  })
-
-  # Temporäre Tabelle entfernen
-  DBI::dbRemoveTable(con, temp_table)
-
-  # Optional: Löschen von nicht mehr vorhandenen Einträgen
-  if (delete_missing) {
-    temp_table <- paste0("temp_delete_", format(Sys.time(), "%Y%m%d%H%M%S"), "_",
+  # The temporary tables, the INSERT and the DELETE run on one connection in one transaction: a
+  # failing DELETE takes the INSERT back with it, and the rollback removes the temporary tables too
+  write <- function(conn) {
+    # Temporäre Tabelle erstellen, um die Daten zu übertragen
+    temp_table <- paste0("temp_upsert_", format(Sys.time(), "%Y%m%d%H%M%S"), "_",
                          round(as.numeric(Sys.time()) * 1000) %% 1000, "_",
                          sample.int(999999, 1))
+    DBI::dbWriteTable(conn, temp_table, data_for_write, temporary = TRUE, overwrite = TRUE)
 
-    # Temporäre Tabelle erstellen und befüllen (mit konvertierten Daten)
-    delete_data <- unique(data_for_write[match_cols])
-    DBI::dbWriteTable(con, temp_table, delete_data, temporary = TRUE, overwrite = TRUE)
-
-    # Bedingung für den JOIN bauen (timestamps cast back, as in the INSERT)
-    join_condition <- paste(
-      paste0("t.", quote_col(match_cols), " = ", vapply(match_cols, cast_col, character(1), prefix = "temp.")),
-      collapse = " AND "
-    )
-
-    delete_query <- glue::glue("
-      DELETE FROM {full_table} AS t
-      WHERE NOT EXISTS (
-        SELECT 1
-        FROM {`temp_table`} AS temp
-        WHERE {join_condition}
-      );
+    # Die endgültige SQL-Abfrage zusammenstellen
+    query <- glue::glue("
+      INSERT INTO {full_table} ({insert_cols})
+      SELECT {paste(select_cols, collapse = ', ')}
+      FROM {DBI::dbQuoteIdentifier(conn, temp_table)}
+      ON CONFLICT ({conflict_cols})
+      {conflict_action}
+      {returning_clause};
     ")
 
-    DBI::dbExecute(con, delete_query)
+    # Ausführen der Abfrage
+    returned_rows <- tryCatch({
+      if (is.null(returning_cols)) DBI::dbExecute(conn, query) else DBI::dbGetQuery(conn, query)
+    }, error = function(e) {
+      if (grepl("no unique or exclusion constraint matching the ON CONFLICT specification",
+                e$message)) {
+        stop(
+          "Fehler beim Upsert: F\u00fcr die angegebenen 'match_cols' existiert kein ",
+          "UNIQUE- oder PRIMARY KEY-Constraint.\n",
+          glue::glue("  CREATE UNIQUE INDEX ON {schema}.{table}({paste(match_cols, collapse = ', ')});\n")
+        )
+      } else {
+        stop("Fehler beim Upsert: ", e$message)
+      }
+    })
+
+    # Temporäre Tabelle entfernen
+    DBI::dbRemoveTable(conn, temp_table)
+
+    # Optional: Löschen von nicht mehr vorhandenen Einträgen
+    if (delete_missing) {
+      temp_table <- paste0("temp_delete_", format(Sys.time(), "%Y%m%d%H%M%S"), "_",
+                           round(as.numeric(Sys.time()) * 1000) %% 1000, "_",
+                           sample.int(999999, 1))
+
+      # Temporäre Tabelle erstellen und befüllen (mit konvertierten Daten)
+      delete_data <- unique(data_for_write[match_cols])
+      DBI::dbWriteTable(conn, temp_table, delete_data, temporary = TRUE, overwrite = TRUE)
+
+      delete_query <- glue::glue("
+        DELETE FROM {full_table} AS t
+        WHERE NOT EXISTS (
+          SELECT 1
+          FROM {`temp_table`} AS temp
+          WHERE {join_condition}
+        );
+      ")
+
+      DBI::dbExecute(conn, delete_query)
+      DBI::dbRemoveTable(conn, temp_table)
+    }
+
+    returned_rows
   }
+  returned_rows <- upsert_in_transaction(con, write)
 
   # The rows of this call, from the INSERT's RETURNING
   if (!is.null(returning_cols)) {
@@ -318,6 +335,35 @@ postgres_upsert_data <- function(con, schema, table, data,
 
   # Das Ergebnis (die zurückgegebenen Spalten) zurückgeben
   return(invisible(NULL))
+}
+
+#' Run the writes of an upsert in one transaction (internal)
+#'
+#' A pool lends one connection for the whole transaction. An RPostgres connection with a transaction
+#' already open gets a savepoint instead: RPostgres refuses a nested BEGIN, the caller's transaction
+#' stays the one that commits, and an error takes back only this write. Any other connection gets a
+#' transaction of its own.
+#'
+#' @param con A pool or a DBI connection.
+#' @param write A function of one connection that does all the writes on it.
+#' @return What `write` returns.
+#' @noRd
+upsert_in_transaction <- function(con, write) {
+  # ---- start ---- #
+  if (inherits(con, "Pool")) {
+    return(pool::poolWithTransaction(con, write))
+  }
+  if (inherits(con, "PqConnection") && RPostgres::postgresIsTransacting(con)) {
+    savepoint <- "billomatics_upsert"
+    DBI::dbBegin(con, name = savepoint)
+    released <- FALSE
+    on.exit(if (!released) DBI::dbRollback(con, name = savepoint), add = TRUE)
+    result <- write(con)
+    DBI::dbCommit(con, name = savepoint)
+    released <- TRUE
+    return(result)
+  }
+  DBI::dbWithTransaction(con, write(con))
 }
 
 #' Format one element of a list column as a PostgreSQL array literal

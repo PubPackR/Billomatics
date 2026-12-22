@@ -16,7 +16,8 @@ postgres_upsert_data(
 )
 }
 \arguments{
-\item{con}{An active database connection (e.g., created with \code{DBI::dbConnect()}).}
+\item{con}{An active database connection (e.g., created with \code{DBI::dbConnect()}), or a pool such as the one
+\code{postgres_connect()} returns.}
 
 \item{schema}{The schema name in the database (e.g., "raw").}
 
@@ -57,6 +58,10 @@ it is inserted as a new row, with a warning. With \code{delete_missing = TRUE} t
 precision, list columns for array columns as quoted array literals (NA elements become NULL), and column names
 are quoted.
 \item If \code{delete_missing = TRUE}, all entries not found in the current data based on \code{match_cols} will be deleted.
+\item The temporary tables, the INSERT and the DELETE run on one connection in one transaction: if one of them fails,
+nothing is written and no temporary table is left. On an RPostgres connection with a transaction already open
+(e.g. inside \code{pool::poolWithTransaction()}), the upsert uses a savepoint instead: an error takes back only the
+upsert, and its rows are committed with the caller's transaction.
 }
 }
 \examples{

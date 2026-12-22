@@ -19,3 +19,23 @@ local_test_schema <- function(env = parent.frame()) {
   }, envir = env)
   list(con = con, schema = schema)
 }
+
+# A pool on the same throwaway server, closed after the test. Call it after local_test_schema(),
+# which skips the test when no server is configured
+local_test_pool <- function(env = parent.frame(), max_size = Inf) {
+  testthat::skip_if_not_installed("pool")
+  test_pool <- pool::dbPool(RPostgres::Postgres(), host = "localhost",
+                            port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")),
+                            user = "postgres", dbname = "postgres", maxSize = max_size)
+  withr::defer(pool::poolClose(test_pool), envir = env)
+  test_pool
+}
+
+# The upsert's temporary tables in every session on the server: pg_class lists those of other
+# sessions too, so this also sees the ones a pool's connection keeps
+upsert_temp_tables <- function(con) {
+  DBI::dbGetQuery(con, paste(
+    "SELECT count(*)::int AS n FROM pg_class WHERE relpersistence = 't'",
+    "AND (relname LIKE 'temp\\_upsert\\_%' OR relname LIKE 'temp\\_delete\\_%')"
+  ))$n
+}

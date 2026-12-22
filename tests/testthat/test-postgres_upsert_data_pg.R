@@ -69,3 +69,118 @@ test_that("match_cols id with delete_missing stops and leaves the table as it wa
   stored <- DBI::dbGetQuery(db$con, glue::glue("SELECT id, v FROM {db$schema}.t ORDER BY id"))
   expect_equal(stored$v, c("a", "b"))
 })
+
+# A table t whose row "old" is referenced from c, so delete_missing fails on deleting it
+local_fk_blocked_table <- function(db) {
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text UNIQUE)"))
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.c (t_id int REFERENCES {db$schema}.t (id))"))
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.t (k) VALUES ('old')"))
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.c SELECT id FROM {db$schema}.t"))
+}
+
+stored_keys <- function(db) DBI::dbGetQuery(db$con, glue::glue("SELECT k FROM {db$schema}.t ORDER BY k"))$k
+
+test_that("a failing delete_missing rolls the inserted rows back and leaves no temp table", {
+  db <- local_test_schema()
+  local_fk_blocked_table(db)
+  temp_before <- upsert_temp_tables(db$con)
+
+  expect_error(quiet_upsert(db$con, db$schema, "t", data.frame(k = "new"), match_cols = "k", delete_missing = TRUE),
+               "foreign key")
+
+  expect_equal(stored_keys(db), "old")
+  expect_equal(upsert_temp_tables(db$con), temp_before)
+})
+
+test_that("a successful upsert with delete_missing leaves no temp table", {
+  db <- local_test_schema()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text UNIQUE)"))
+  temp_before <- upsert_temp_tables(db$con)
+
+  quiet_upsert(db$con, db$schema, "t", data.frame(k = c("a", "b")), match_cols = "k", delete_missing = TRUE)
+
+  expect_equal(stored_keys(db), c("a", "b"))
+  expect_equal(upsert_temp_tables(db$con), temp_before)
+})
+
+test_that("through a pool the upsert returns its rows and leaves no temp table", {
+  db <- local_test_schema()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text UNIQUE)"))
+  test_pool <- local_test_pool()
+  temp_before <- upsert_temp_tables(db$con)
+
+  returned <- quiet_upsert(test_pool, db$schema, "t", data.frame(k = c("a", "b")), match_cols = "k",
+                           delete_missing = TRUE, returning_cols = "k")
+
+  expect_setequal(returned$k, c("a", "b"))
+  expect_equal(stored_keys(db), c("a", "b"))
+  expect_equal(upsert_temp_tables(db$con), temp_before)
+})
+
+test_that("through a pool the upsert needs one connection only", {
+  db <- local_test_schema()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text UNIQUE, v int)"))
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.t (k, v) VALUES ('old', 0)"))
+  # A pool that can lend no second connection while the transaction holds the first
+  test_pool <- local_test_pool(max_size = 1)
+
+  returned <- quiet_upsert(test_pool, db$schema, "t", data.frame(k = c("a", "b"), v = 1:2), match_cols = "k",
+                           delete_missing = TRUE, returning_cols = "k")
+
+  expect_setequal(returned$k, c("a", "b"))
+  expect_equal(stored_keys(db), c("a", "b"))
+})
+
+test_that("through a pool a failing delete_missing rolls the inserted rows back", {
+  db <- local_test_schema()
+  local_fk_blocked_table(db)
+  test_pool <- local_test_pool()
+  temp_before <- upsert_temp_tables(db$con)
+
+  expect_error(quiet_upsert(test_pool, db$schema, "t", data.frame(k = "new"), match_cols = "k", delete_missing = TRUE),
+               "foreign key")
+
+  expect_equal(stored_keys(db), "old")
+  expect_equal(upsert_temp_tables(db$con), temp_before)
+})
+
+test_that("inside the caller's transaction a failing upsert rolls back to its savepoint only", {
+  db <- local_test_schema()
+  local_fk_blocked_table(db)
+  DBI::dbBegin(db$con)
+  withr::defer(if (RPostgres::postgresIsTransacting(db$con)) DBI::dbRollback(db$con))
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.t (k) VALUES ('caller')"))
+
+  expect_error(quiet_upsert(db$con, db$schema, "t", data.frame(k = "new"), match_cols = "k", delete_missing = TRUE),
+               "foreign key")
+
+  # The caller's transaction is still usable, still open, and still holds its own row
+  expect_equal(stored_keys(db), c("caller", "old"))
+  expect_true(RPostgres::postgresIsTransacting(db$con))
+  DBI::dbCommit(db$con)
+  expect_equal(stored_keys(db), c("caller", "old"))
+})
+
+test_that("inside the caller's transaction the upsert commits with the caller, not before", {
+  db <- local_test_schema()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text UNIQUE)"))
+  DBI::dbBegin(db$con)
+  withr::defer(if (RPostgres::postgresIsTransacting(db$con)) DBI::dbRollback(db$con))
+
+  quiet_upsert(db$con, db$schema, "t", data.frame(k = "a"), match_cols = "k", delete_missing = TRUE)
+  expect_true(RPostgres::postgresIsTransacting(db$con))
+  DBI::dbRollback(db$con)
+
+  expect_length(stored_keys(db), 0)
+})
+
+test_that("without a unique constraint on match_cols the upsert stops with the index hint and leaves no temp table", {
+  db <- local_test_schema()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text)"))
+  temp_before <- upsert_temp_tables(db$con)
+
+  expect_error(quiet_upsert(db$con, db$schema, "t", data.frame(k = "a"), match_cols = "k"), "CREATE UNIQUE INDEX")
+
+  expect_length(stored_keys(db), 0)
+  expect_equal(upsert_temp_tables(db$con), temp_before)
+})
