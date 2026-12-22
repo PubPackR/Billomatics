@@ -12,7 +12,8 @@ postgres_upsert_data(
   match_cols = NULL,
   delete_missing = FALSE,
   returning_cols = NULL,
-  allow_manual_id = FALSE
+  allow_manual_id = FALSE,
+  max_delete_share = NULL
 )
 }
 \arguments{
@@ -34,6 +35,10 @@ will be deleted (based on the conflict keys).}
 
 \item{allow_manual_id}{Logical. If \code{TRUE}, the ID column can be manually provided in \code{data} and will be used
 for insert/update operations. If \code{FALSE} (default), the ID column is excluded from updates.}
+
+\item{max_delete_share}{\code{NULL} (default, no limit) or one number from 0 to 1: with \code{delete_missing = TRUE}, the
+largest share of the table's rows that one call may delete. Above it the function stops with an error and
+writes nothing.}
 }
 \value{
 A \code{data.frame} with the \code{returning_cols} of the rows this call inserted or updated (if \code{returning_cols}
@@ -58,6 +63,10 @@ it is inserted as a new row, with a warning. With \code{delete_missing = TRUE} t
 precision, list columns for array columns as quoted array literals (NA elements become NULL), and column names
 are quoted.
 \item If \code{delete_missing = TRUE}, all entries not found in the current data based on \code{match_cols} will be deleted.
+\item With \code{max_delete_share}, the share is measured against the table's rows before this call's INSERT. When the
+DELETE removes more than that share, the function stops and the transaction takes the INSERT back too. A delete
+of exactly the share goes ahead, and an empty table is not checked. \code{max_delete_share} without
+\code{delete_missing = TRUE} stops before any write.
 \item The temporary tables, the INSERT and the DELETE run on one connection in one transaction: if one of them fails,
 nothing is written and no temporary table is left. On an RPostgres connection with a transaction already open
 (e.g. inside \code{pool::poolWithTransaction()}), the upsert uses a savepoint instead: an error takes back only the

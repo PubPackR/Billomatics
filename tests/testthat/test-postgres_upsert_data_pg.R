@@ -174,6 +174,83 @@ test_that("inside the caller's transaction the upsert commits with the caller, n
   expect_length(stored_keys(db), 0)
 })
 
+# A table t with the rows k01 to k<n>, all with v = 0
+local_numbered_table <- function(db, n) {
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text UNIQUE, v int)"))
+  DBI::dbExecute(db$con, glue::glue(
+    "INSERT INTO {db$schema}.t (k, v) SELECT 'k' || lpad(g::text, 2, '0'), 0 FROM generate_series(1, {n}) g"
+  ))
+}
+
+numbered_keys <- function(n) sprintf("k%02d", n)
+
+test_that("above max_delete_share the upsert stops and leaves the table and its temp tables as they were", {
+  db <- local_test_schema()
+  local_numbered_table(db, 10)
+  temp_before <- upsert_temp_tables(db$con)
+  # k01 to k07 updated, k11 new, k08 to k10 gone: 3 of 10 rows
+  data <- data.frame(k = c(numbered_keys(1:7), "k11"), v = 1L)
+
+  expect_error(quiet_upsert(db$con, db$schema, "t", data, match_cols = "k", delete_missing = TRUE,
+                            max_delete_share = 0.2),
+               "would delete 3 of 10 rows")
+
+  stored <- DBI::dbGetQuery(db$con, glue::glue("SELECT k, v FROM {db$schema}.t ORDER BY k"))
+  expect_equal(stored$k, numbered_keys(1:10))
+  expect_true(all(stored$v == 0))
+  expect_equal(upsert_temp_tables(db$con), temp_before)
+})
+
+test_that("at or below max_delete_share the upsert deletes as before", {
+  db <- local_test_schema()
+  local_numbered_table(db, 10)
+
+  # 2 of 10 rows gone is exactly the share
+  quiet_upsert(db$con, db$schema, "t", data.frame(k = numbered_keys(1:8), v = 1L), match_cols = "k",
+               delete_missing = TRUE, max_delete_share = 0.2)
+
+  expect_equal(stored_keys(db), numbered_keys(1:8))
+})
+
+test_that("without max_delete_share a large delete goes ahead as before", {
+  db <- local_test_schema()
+  local_numbered_table(db, 10)
+
+  quiet_upsert(db$con, db$schema, "t", data.frame(k = "k01", v = 1L), match_cols = "k", delete_missing = TRUE)
+
+  expect_equal(stored_keys(db), "k01")
+})
+
+test_that("through a pool a stop above max_delete_share rolls the whole write back", {
+  db <- local_test_schema()
+  local_numbered_table(db, 10)
+  test_pool <- local_test_pool()
+
+  expect_error(quiet_upsert(test_pool, db$schema, "t", data.frame(k = c(numbered_keys(1:7), "k11"), v = 1L),
+                            match_cols = "k", delete_missing = TRUE, max_delete_share = 0.2),
+               "would delete 3 of 10 rows")
+
+  expect_equal(stored_keys(db), numbered_keys(1:10))
+})
+
+test_that("inside the caller's transaction a stop above max_delete_share rolls back to the savepoint only", {
+  db <- local_test_schema()
+  local_numbered_table(db, 4)
+  DBI::dbBegin(db$con)
+  withr::defer(if (RPostgres::postgresIsTransacting(db$con)) DBI::dbRollback(db$con))
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.t (k, v) VALUES ('caller', 0)"))
+
+  # The caller's own row counts: 4 of 5 rows would go
+  expect_error(quiet_upsert(db$con, db$schema, "t", data.frame(k = "k01", v = 1L), match_cols = "k",
+                            delete_missing = TRUE, max_delete_share = 0.5),
+               "would delete 4 of 5 rows")
+
+  expect_equal(stored_keys(db), c("caller", numbered_keys(1:4)))
+  expect_true(RPostgres::postgresIsTransacting(db$con))
+  DBI::dbCommit(db$con)
+  expect_equal(stored_keys(db), c("caller", numbered_keys(1:4)))
+})
+
 test_that("without a unique constraint on match_cols the upsert stops with the index hint and leaves no temp table", {
   db <- local_test_schema()
   DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (id serial PRIMARY KEY, k text)"))

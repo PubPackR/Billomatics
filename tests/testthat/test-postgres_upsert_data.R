@@ -2,8 +2,9 @@
 # would be sent. test-postgres_upsert_data_pg.R runs the same cases against a real
 # PostgreSQL when one is configured.
 
-# A copy of postgres_upsert_data whose database is a table with the given columns
-fake_upsert <- function(table_columns, array_cols = character()) {
+# A copy of postgres_upsert_data whose database is a table with the given columns. table_rows is what
+# a count(*) on the table returns, deleted_rows what the DELETE of delete_missing reports
+fake_upsert <- function(table_columns, array_cols = character(), table_rows = 0, deleted_rows = 0) {
   recorded <- new.env()
   recorded$sql <- character()
   recorded$tables <- list()
@@ -33,12 +34,13 @@ fake_upsert <- function(table_columns, array_cols = character()) {
   mockery::stub(upsert, "DBI::dbExecute", function(con, sql) {
     note_write()
     recorded$sql <- c(recorded$sql, as.character(sql))
-    0
+    if (grepl("DELETE FROM", sql, fixed = TRUE)) deleted_rows else 0
   })
   mockery::stub(upsert, "DBI::dbGetQuery", function(con, sql) {
     if (grepl("information_schema", sql)) return(col_types)
     note_write()
     recorded$sql <- c(recorded$sql, as.character(sql))
+    if (grepl("count(*)", sql, fixed = TRUE)) return(data.frame(n = table_rows))
     data.frame()
   })
   mockery::stub(upsert, "DBI::dbRemoveTable", function(con, name, ...) {
@@ -114,6 +116,69 @@ test_that("postgres_upsert_data runs all its writes in one transaction and drops
   # two temp tables, INSERT, DELETE and two drops
   expect_equal(db$recorded$written_in_transaction, rep(TRUE, 6))
   expect_equal(substr(db$recorded$removed, 1, 12), c("temp_upsert_", "temp_delete_"))
+})
+
+test_that("max_delete_share stops above the share and names the numbers", {
+  db <- fake_upsert(c("id", "k", "v"), table_rows = 10, deleted_rows = 3)
+
+  expect_error(
+    db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = "a", v = 1L), match_cols = "k", delete_missing = TRUE,
+              max_delete_share = 0.2),
+    "delete_missing would delete 3 of 10 rows \\(30.0 %\\) of raw.t, more than max_delete_share = 0.2"
+  )
+  # The table is counted before the INSERT, so the INSERT's own rows do not shrink the share
+  expect_match(db$recorded$sql[1], "count(*)", fixed = TRUE)
+  expect_match(db$recorded$sql[2], "INSERT INTO", fixed = TRUE)
+})
+
+test_that("max_delete_share lets a delete below or at the share through", {
+  for (deleted in c(0, 1, 2)) {
+    db <- fake_upsert(c("id", "k", "v"), table_rows = 10, deleted_rows = deleted)
+
+    expect_no_error(db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = "a", v = 1L), match_cols = "k",
+                              delete_missing = TRUE, max_delete_share = 0.2))
+    expect_match(db$recorded$sql[3], "DELETE FROM", fixed = TRUE)
+  }
+})
+
+test_that("max_delete_share skips the check on an empty table", {
+  db <- fake_upsert(c("id", "k", "v"), table_rows = 0, deleted_rows = 0)
+
+  expect_no_error(db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = "a", v = 1L), match_cols = "k",
+                            delete_missing = TRUE, max_delete_share = 0))
+})
+
+test_that("without max_delete_share the table is not counted and any delete goes ahead", {
+  db <- fake_upsert(c("id", "k", "v"), table_rows = 10, deleted_rows = 9)
+
+  expect_no_error(db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = "a", v = 1L), match_cols = "k",
+                            delete_missing = TRUE))
+  expect_false(any(grepl("count(*)", db$recorded$sql, fixed = TRUE)))
+})
+
+test_that("an invalid max_delete_share stops before any write", {
+  for (share in list(NA, NA_real_, -0.1, 1.5, c(0.1, 0.2), "0.2", TRUE)) {
+    db <- fake_upsert(c("id", "k", "v"))
+
+    expect_error(
+      db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = "a", v = 1L), match_cols = "k", delete_missing = TRUE,
+                max_delete_share = share),
+      "max_delete_share must be NULL or one number from 0 to 1"
+    )
+    expect_length(db$recorded$tables, 0)
+    expect_length(db$recorded$sql, 0)
+  }
+})
+
+test_that("max_delete_share without delete_missing stops before any write", {
+  db <- fake_upsert(c("id", "k", "v"))
+
+  expect_error(
+    db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = "a", v = 1L), match_cols = "k", max_delete_share = 0.2),
+    "max_delete_share only applies with delete_missing = TRUE"
+  )
+  expect_length(db$recorded$tables, 0)
+  expect_length(db$recorded$sql, 0)
 })
 
 test_that("upsert_in_transaction runs a write on any other connection through dbWithTransaction", {
