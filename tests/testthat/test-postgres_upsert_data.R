@@ -7,26 +7,45 @@ fake_upsert <- function(table_columns, array_cols = character()) {
   recorded <- new.env()
   recorded$sql <- character()
   recorded$tables <- list()
+  recorded$removed <- character()
+  # Whether each write (temp table, statement, drop) ran inside the transaction
+  recorded$transactions <- 0
+  recorded$in_transaction <- FALSE
+  recorded$written_in_transaction <- logical()
+  note_write <- function() recorded$written_in_transaction <- c(recorded$written_in_transaction, recorded$in_transaction)
   col_types <- data.frame(
     column_name = table_columns,
     data_type = ifelse(table_columns %in% array_cols, "ARRAY", "text"),
     udt_name = ifelse(table_columns %in% array_cols, "_text", "text")
   )
   upsert <- postgres_upsert_data
+  mockery::stub(upsert, "upsert_in_transaction", function(con, write) {
+    recorded$transactions <- recorded$transactions + 1
+    recorded$in_transaction <- TRUE
+    on.exit(recorded$in_transaction <- FALSE)
+    write(con)
+  })
   mockery::stub(upsert, "DBI::dbListFields", function(...) table_columns)
   mockery::stub(upsert, "DBI::dbWriteTable", function(con, name, value, ...) {
+    note_write()
     recorded$tables[[length(recorded$tables) + 1]] <- value
   })
   mockery::stub(upsert, "DBI::dbExecute", function(con, sql) {
+    note_write()
     recorded$sql <- c(recorded$sql, as.character(sql))
     0
   })
   mockery::stub(upsert, "DBI::dbGetQuery", function(con, sql) {
     if (grepl("information_schema", sql)) return(col_types)
+    note_write()
     recorded$sql <- c(recorded$sql, as.character(sql))
     data.frame()
   })
-  mockery::stub(upsert, "DBI::dbRemoveTable", function(...) TRUE)
+  mockery::stub(upsert, "DBI::dbRemoveTable", function(con, name, ...) {
+    note_write()
+    recorded$removed <- c(recorded$removed, name)
+    TRUE
+  })
   list(upsert = upsert, recorded = recorded)
 }
 
@@ -84,6 +103,27 @@ test_that("postgres_upsert_data warns about an NA key without delete_missing and
     "inserted as new rows"
   )
   expect_length(db$recorded$sql, 1)
+})
+
+test_that("postgres_upsert_data runs all its writes in one transaction and drops both temp tables", {
+  db <- fake_upsert(c("id", "k", "v"))
+
+  db$upsert(DBI::ANSI(), "raw", "t", data.frame(k = "a", v = 1L), match_cols = "k", delete_missing = TRUE)
+
+  expect_equal(db$recorded$transactions, 1)
+  # two temp tables, INSERT, DELETE and two drops
+  expect_equal(db$recorded$written_in_transaction, rep(TRUE, 6))
+  expect_equal(substr(db$recorded$removed, 1, 12), c("temp_upsert_", "temp_delete_"))
+})
+
+test_that("upsert_in_transaction runs a write on any other connection through dbWithTransaction", {
+  in_transaction <- upsert_in_transaction
+  mockery::stub(in_transaction, "DBI::dbWithTransaction", function(conn, code) list(conn = conn, result = code))
+
+  out <- in_transaction(DBI::ANSI(), function(conn) "written")
+
+  expect_s4_class(out$conn, "AnsiConnection")
+  expect_equal(out$result, "written")
 })
 
 test_that("postgres_upsert_data quotes column names, casts timestamps back and returns only its own rows", {
