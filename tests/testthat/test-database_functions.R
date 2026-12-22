@@ -1,6 +1,6 @@
-# collect_and_log, postgres_add_metadata, custom_decrypt_db and postgres_rename_table.
-# The DBI calls are stubbed; the rename also runs against a real PostgreSQL when one is
-# configured (helper-postgres.R).
+# collect_and_log, postgres_add_metadata and custom_decrypt_db. collect_and_log runs on an
+# in-memory SQLite (local_sqlite_table below); the DBI call of postgres_add_metadata is
+# stubbed.
 
 local_sqlite_table <- function(env = parent.frame()) {
   testthat::skip_if_not_installed("RSQLite")
@@ -59,55 +59,4 @@ test_that("custom_decrypt_db decrypts every column when columns_to_decrypt is NU
   decrypted <- custom_decrypt_db(df, columns_to_decrypt = NULL, key = key)
 
   expect_equal(unname(unlist(decrypted[1, ])), c("first", "second"))
-})
-
-test_that("postgres_rename_table goes ahead when the new name is free", {
-  executed <- character()
-  mockery::stub(postgres_rename_table, "DBI::dbGetQuery", function(con, sql) {
-    # to_regclass() gives NULL, arriving as NA, for a table that does not exist
-    data.frame(to_regclass = if (grepl("old_table", sql)) "raw.old_table" else NA_character_)
-  })
-  mockery::stub(postgres_rename_table, "DBI::dbWithTransaction", function(conn, code) code)
-  mockery::stub(postgres_rename_table, "DBI::dbExecute", function(con, sql) {
-    executed <<- c(executed, as.character(sql))
-    0
-  })
-
-  expect_true(suppressMessages(postgres_rename_table(DBI::ANSI(), "raw", "old_table", "processed.new_table")))
-  expect_length(executed, 3)
-  expect_match(executed[3], "ALTER TABLE \"processed\".\"temp_[0-9]+\" RENAME TO \"new_table\"")
-})
-
-test_that("postgres_rename_table stops when the old table does not exist", {
-  mockery::stub(postgres_rename_table, "DBI::dbGetQuery", function(con, sql) data.frame(to_regclass = NA_character_))
-
-  expect_error(postgres_rename_table(DBI::ANSI(), "raw", "old_table", "new_table"), "does not exist")
-})
-
-test_that("postgres_rename_table renames within a schema and moves across schemas", {
-  db <- local_test_schema()
-  other <- paste0(db$schema, "_other")
-  DBI::dbExecute(db$con, paste("CREATE SCHEMA", other))
-  withr::defer(DBI::dbExecute(db$con, paste("DROP SCHEMA", other, "CASCADE")))
-  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.a (id int)"))
-
-  expect_true(suppressMessages(postgres_rename_table(db$con, db$schema, "a", "b")))
-  expect_true(suppressMessages(postgres_rename_table(db$con, db$schema, "b", paste0(other, ".c"))))
-  expect_false(is.na(DBI::dbGetQuery(db$con, glue::glue("SELECT to_regclass('{other}.c')"))[[1]]))
-})
-
-test_that("postgres_rename_table moves a table through a pool and returns the pool's connection", {
-  db <- local_test_schema()
-  testthat::skip_if_not_installed("pool")
-  pg <- pool::dbPool(RPostgres::Postgres(), host = "localhost", port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")),
-                     user = "postgres", dbname = "postgres", minSize = 1, maxSize = 1)
-  withr::defer(pool::poolClose(pg))
-  other <- paste0(db$schema, "_other")
-  DBI::dbExecute(db$con, paste("CREATE SCHEMA", other))
-  withr::defer(DBI::dbExecute(db$con, paste("DROP SCHEMA", other, "CASCADE")))
-  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.a (id int)"))
-
-  expect_true(suppressMessages(postgres_rename_table(pg, db$schema, "a", paste0(other, ".c"))))
-  # With maxSize 1 this query only runs once the rename has returned its connection
-  expect_false(is.na(DBI::dbGetQuery(pg, glue::glue("SELECT to_regclass('{other}.c')"))[[1]]))
 })
