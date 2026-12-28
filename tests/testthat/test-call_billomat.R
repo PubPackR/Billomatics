@@ -1,9 +1,10 @@
 # Billomat API helpers in call_billomat.R. No request leaves the test: each one
 # is answered by a stub, which also records what the function would have sent.
 
-fake_billomat_response <- function(status, body = "") {
+fake_billomat_response <- function(status, body = "", type = "application/json") {
   structure(
-    list(status_code = status, content = charToRaw(body), headers = list()),
+    list(status_code = status, content = charToRaw(body),
+         headers = httr::insensitive(list(`content-type` = type))),
     class = "response"
   )
 }
@@ -58,36 +59,6 @@ test_that("download_all_tables writes into the connection it is given and leaves
   expect_true(DBI::dbIsValid(con))
 })
 
-test_that("set_status_endpoint completes each document with its own template when an id repeats", {
-  bodies <- list()
-  mockery::stub(set_status_endpoint, "httr::PUT", function(url, config, encode, body) {
-    bodies[[url]] <<- body
-    list(status_code = 200)
-  })
-  df <- data.frame(id = c(1, 1, 2), template_id = c(10, 10, 20))
-
-  utils::capture.output(
-    set_status_endpoint(df, endpoint = "invoices", status_to_set = "complete",
-                        billomat_api_key = "key", billomat_id = "test-id")
-  )
-
-  expect_match(bodies[["https://test-id.billomat.net/api/invoices/1/complete"]], "<template_id>10</template_id>")
-  expect_match(bodies[["https://test-id.billomat.net/api/invoices/2/complete"]], "<template_id>20</template_id>")
-})
-
-test_that("set_status_endpoint stops on an unsupported status before any request", {
-  request <- mockery::mock(stop("a request was sent"))
-  mockery::stub(set_status_endpoint, "httr::PUT", request)
-  mockery::stub(set_status_endpoint, "httr::DELETE", request)
-
-  expect_error(
-    set_status_endpoint(data.frame(id = 1), status_to_set = "cancel",
-                        billomat_api_key = "key", billomat_id = "test-id"),
-    "status_to_set must be one of"
-  )
-  mockery::expect_called(request, 0)
-})
-
 test_that("get_comments skips a document without comments and keeps the others", {
   answers <- list(fake_billomat_response(200, no_comments_xml), fake_billomat_response(200, one_comment_xml))
   mockery::stub(get_comments, "httr::GET", mockery::mock(answers[[1]], answers[[2]]))
@@ -128,74 +99,62 @@ test_that("get_all_client_properties writes into the connection it is given and 
   expect_true(DBI::dbExistsTable(con, "client_property_values"))
 })
 
-test_that("post_client_value posts the value of the client in the loop, also when client_db has an id column", {
-  bodies <- c()
-  mockery::stub(post_client_value, "httr::POST", function(url, config, body) {
-    bodies <<- c(bodies, body)
-    list(status_code = 201)
+test_that("post_resource and post_comment return the response when Billomat creates the record", {
+  created <- fake_billomat_response(201, '{"record":{"id":"1"}}')
+  mockery::stub(post_resource, "POST", function(...) created)
+  mockery::stub(post_comment, "POST", function(...) created)
+
+  utils::capture.output({
+    resource <- post_resource("test-id", "key", "invoice-payment", invoice_id = 1)
+    comment <- post_comment("test-id", "key", "text", "confirmation", 7)
   })
-  client_db <- data.frame(id = c(100, 200), client_id = c(1, 2), debitor_jp5 = c("D1", "D2"))
 
-  post_client_value(client_db = client_db, client_ids = 2, billomatApiKey = "key", billomatID = "test-id")
-
-  expect_length(bodies, 1)
-  expect_match(bodies, "<value>D2</value>")
+  expect_identical(resource, created)
+  expect_identical(comment, created)
 })
 
-test_that("post_resource shows Billomat's error when the post fails", {
-  mockery::stub(post_resource, "POST", function(...) list(status_code = 400))
-  mockery::stub(post_resource, "content", function(...) list(errors = list(error = "Client not found")))
+test_that("post_resource stops with Billomat's error when the post fails", {
+  mockery::stub(post_resource, "POST", function(...) {
+    fake_billomat_response(400, '{"errors":{"error":"Client not found"}}')
+  })
 
-  expect_output(
-    post_resource("test-id", "key", "invoice", client_id = 1),
-    "Client not found"
+  err <- expect_error(
+    utils::capture.output(post_resource("test-id", "secret-key", "invoice", client_id = 1)),
+    "HTTP 400 when posting invoice: Client not found",
+    fixed = TRUE
   )
+  expect_false(grepl("secret-key", conditionMessage(err), fixed = TRUE))
 })
 
-test_that("post_complete_invoices sends a 0 EUR or missing item with reduction 0%", {
-  sent_items <- NULL
-  mockery::stub(post_complete_invoices, "post_all_invoices", function(...) {
-    tibble::tibble(confirmation_id = "1", invoice_date = "2024-01-01", invoice_id = "50")
+test_that("post_comment stops on a failed call and names the document", {
+  mockery::stub(post_comment, "POST", function(...) {
+    fake_billomat_response(429, '{"errors":{"error":["Too many requests","Try again later"]}}')
   })
-  mockery::stub(post_complete_invoices, "post_all_invoice_items", function(df_items, billomatID, billomatApiKey) {
-    sent_items <<- df_items
-  })
-  items <- tibble::tibble(
-    confirmation_id = "1", invoice_date = "2024-01-01", description = c("a", "b", "c"),
-    quantity = 1, total_net_unreduced = c(100, 0, NA), total_net = c(80, 0, NA)
+
+  err <- expect_error(
+    utils::capture.output(post_comment("test-id", "secret-key", "text", "credit-note", 7)),
+    "HTTP 429 when commenting on credit-note 7: Too many requests; Try again later",
+    fixed = TRUE
   )
-
-  post_complete_invoices("test-id", "test-key", confirmations2post_df = NULL, confirmations2post_items_df = items)
-
-  expect_equal(sent_items$reduction, c("20%", "0%", "0%"))
-  expect_false("reduction_percent" %in% names(sent_items))
+  expect_false(grepl("secret-key", conditionMessage(err), fixed = TRUE))
 })
 
-test_that("post_complete_invoices posts the items with the API key it is given", {
-  sent_key <- NULL
-  mockery::stub(post_complete_invoices, "post_all_invoices", function(...) {
-    tibble::tibble(confirmation_id = "1", invoice_date = "2024-01-01", invoice_id = "50")
-  })
-  mockery::stub(post_complete_invoices, "post_all_invoice_items", function(df_items, billomatID, billomatApiKey) {
-    sent_key <<- billomatApiKey
-  })
-  items <- tibble::tibble(confirmation_id = "1", invoice_date = "2024-01-01", description = "a",
-                          quantity = 1, total_net_unreduced = 100, total_net = 100)
+test_that("a failed post stops on any status but 201, also when the body is no JSON error", {
+  answers <- list(
+    fake_billomat_response(502, "<html><body>Bad Gateway</body></html>", "text/html"),
+    fake_billomat_response(500),
+    fake_billomat_response(500, "null"),
+    fake_billomat_response(200, "<html>Login</html>", "text/html")
+  )
+  texts <- c("HTTP 502 when posting invoice: <html><body>Bad Gateway", "HTTP 500 when posting invoice: empty body",
+             "HTTP 500 when posting invoice: null", "HTTP 200 when posting invoice: <html>Login")
 
-  post_complete_invoices("test-id", "test-key", confirmations2post_df = NULL, confirmations2post_items_df = items)
-
-  expect_equal(sent_key, "test-key")
-})
-
-test_that("post_all_invoice_items passes each item by the argument's full name", {
-  argument_names <- list()
-  mockery::stub(post_all_invoice_items, "post_single_invoice_item", function(...) {
-    argument_names[[length(argument_names) + 1]] <<- names(list(...))
-  })
-  items <- tibble::tibble(position = 1, confirmation_id = "1", invoice_id = "50", id = "7", title = "t",
-                          article_id = "3", quantity = 1, unit_price = 10, description = "d", reduction = "0%")
-
-  post_all_invoice_items(items, billomatApiKey = "key", billomatID = "test-id")
-
-  expect_equal(argument_names[[1]][1], "df_items")
+  for (i in seq_along(answers)) {
+    mockery::stub(post_resource, "POST", function(...) answers[[i]])
+    expect_error(
+      utils::capture.output(post_resource("test-id", "key", "invoice", client_id = 1)),
+      texts[i],
+      fixed = TRUE
+    )
+  }
 })

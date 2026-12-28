@@ -18,7 +18,8 @@ post_comment(billomat_id, billomat_api_key, comment, resource, entity_id)
 \item{entity_id}{The entity id of your object. Findable in the URL.}
 }
 \value{
-A list containing the response from the API.
+The httr response when Billomat created the comment. Stops with Billomat's error text on any other status
+than 201.
 }
 \description{
 This function posts comments to a selected resource via Billomat API with the desired comment.
