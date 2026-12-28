@@ -16,7 +16,8 @@ post_resource(billomat_id, billomat_api_key, resource, ...)
 \item{...}{Additional values corresponding to the resource (see Billomat API documentation).}
 }
 \value{
-A list containing the response from the API.
+The httr response when Billomat created the record. Stops with Billomat's error text on any other status
+than 201.
 }
 \description{
 This function posts a resource to the Billomat API with specified values.
