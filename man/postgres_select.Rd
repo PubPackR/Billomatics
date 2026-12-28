@@ -28,9 +28,8 @@ It should not include the word \code{WHERE}. Example: \code{where = "age > 30"}.
 will return at most 10 rows.}
 }
 \value{
-A data frame containing the selected rows from the specified table. If the query fails, an empty data frame
-is returned,
-and an error message is logged.
+A data frame containing the selected rows from the specified table. The function stops when the query fails;
+the message names the table and holds the database's own error.
 }
 \description{
 Selects data from a PostgreSQL table and logs the access in raw.metadata_data_selection_log.
@@ -42,9 +41,11 @@ It also logs the data selection operation for audit purposes.
 \itemize{
 \item This function builds a SQL \code{SELECT} query by combining the specified columns, table, optional \code{WHERE} clause, and
 row limit.
-\item The function logs the successful execution of the query along with the number of rows retrieved in the
-\code{raw.metadata_data_selection_log} table.
-\item In case of an error, the failure is logged, including the SQL query and the error message.
+\item The function logs the successful read of the table in \code{raw.metadata_data_selection_log}.
+\item When the query fails, the table and the error message are logged with \code{success = FALSE} before the function stops.
+\item When the logging itself fails, the function warns and still returns the rows, or raises the query's own error.
+After a good read inside a transaction the caller opened on an RPostgres connection it stops instead: the failed
+line aborts that transaction, and its COMMIT would drop the caller's writes without an error.
 \item SQL parameters (such as in the \code{WHERE} clause) should be sanitized and handled appropriately to avoid SQL injection
 risks.
 }

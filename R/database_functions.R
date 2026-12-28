@@ -704,16 +704,17 @@ check_job_marks <- function(all_marks, job_keys, max_age_hours = 26,
 #' @param limit Optional number of rows to limit the result. If not provided, no limit is applied. Example: `limit = 10`
 #'   will return at most 10 rows.
 #'
-#' @return A data frame containing the selected rows from the specified table. If the query fails, an empty data frame
-#'   is returned,
-#'         and an error message is logged.
+#' @return A data frame containing the selected rows from the specified table. The function stops when the query fails;
+#'   the message names the table and holds the database's own error.
 #'
 #' @details
 #' - This function builds a SQL `SELECT` query by combining the specified columns, table, optional `WHERE` clause, and
 #'   row limit.
-#' - The function logs the successful execution of the query along with the number of rows retrieved in the
-#'   `raw.metadata_data_selection_log` table.
-#' - In case of an error, the failure is logged, including the SQL query and the error message.
+#' - The function logs the successful read of the table in `raw.metadata_data_selection_log`.
+#' - When the query fails, the table and the error message are logged with `success = FALSE` before the function stops.
+#' - When the logging itself fails, the function warns and still returns the rows, or raises the query's own error.
+#'   After a good read inside a transaction the caller opened on an RPostgres connection it stops instead: the failed
+#'   line aborts that transaction, and its COMMIT would drop the caller's writes without an error.
 #' - SQL parameters (such as in the `WHERE` clause) should be sanitized and handled appropriately to avoid SQL injection
 #'   risks.
 #'
@@ -757,16 +758,24 @@ postgres_select <- function(con, schema, table, columns = "*", where = NULL, lim
     query <- paste(query, "LIMIT", limit)
   }
 
-  # Ausführung + Logging
-  result <- tryCatch({
-    df <- DBI::dbGetQuery(con, query)
-    postgres_log_data_selection(con, original_input, success = TRUE)
-    df
-  }, error = function(e) {
-    postgres_log_data_selection(con, original_input, success = FALSE, error_message = e$message)
-    message("Error in postgres_select: ", e$message)
-    return(NULL)
+  # Logging has its own tryCatch: a failed log line neither loses the rows nor hides the query's error
+  log_read <- function(success, error_message = NA_character_) {
+    tryCatch(
+      postgres_log_data_selection(con, original_input, success = success, error_message = error_message),
+      error = function(e) {
+        text <- paste0("postgres_select could not log the read of ", original_input, ": ", conditionMessage(e))
+        # The failed line aborted the caller's transaction: its COMMIT would drop the writes without an error
+        if (success && in_open_transaction(con)) stop(text, call. = FALSE)
+        warning(text, call. = FALSE)
+      }
+    )
+  }
+
+  result <- tryCatch(DBI::dbGetQuery(con, query), error = function(e) {
+    log_read(success = FALSE, error_message = conditionMessage(e))
+    stop("postgres_select could not read ", original_input, ": ", conditionMessage(e), call. = FALSE)
   })
+  log_read(success = TRUE)
 
   return(result)
 }
@@ -851,6 +860,8 @@ postgres_log_data_selection <- function(con, original_input, success = TRUE, err
 #' query, both sides of a join or union, and the tables inside subqueries. It writes one log row per table.
 #' When the query fails, the tables are logged with `success = FALSE` and the error is raised again.
 #' When the logging itself fails, the function warns and still returns the result, or raises the query's own error.
+#' After a good read inside a transaction the caller opened on an RPostgres connection it stops instead: the failed
+#' line aborts that transaction, and its COMMIT would drop the caller's writes without an error.
 #'
 #' @examples
 #' \dontrun{
@@ -875,7 +886,10 @@ collect_and_log <- function(tbl, con = get("con", envir = globalenv())) {
         )
       }
     }, error = function(e) {
-      warning("collect_and_log could not log the tables it read: ", conditionMessage(e), call. = FALSE)
+      text <- paste0("collect_and_log could not log the tables it read: ", conditionMessage(e))
+      # The failed line aborted the caller's transaction: its COMMIT would drop the writes without an error
+      if (success && in_open_transaction(con)) stop(text, call. = FALSE)
+      warning(text, call. = FALSE)
     })
   }
 
@@ -889,6 +903,23 @@ collect_and_log <- function(tbl, con = get("con", envir = globalenv())) {
 
 ################################################################################-
 # ----- Internal Functions -----
+
+#' Tell whether the caller has a transaction open (internal)
+#'
+#' Sees the transactions of `DBI::dbBegin()`, `DBI::dbWithTransaction()` and `pool::poolWithTransaction()` on an
+#' RPostgres connection, not a BEGIN sent with `DBI::dbExecute()`. A pool itself never has one open.
+#'
+#' @param con A pool or a DBI connection.
+#' @return TRUE or FALSE; FALSE too when `con` is closed or does not exist.
+#' @noRd
+in_open_transaction <- function(con) {
+  # ---- start ---- #
+  # A caller's `con` that failed to evaluate before is evaluated again here, and R warns about that
+  tryCatch(
+    suppressWarnings(inherits(con, "PqConnection") && RPostgres::postgresIsTransacting(con)),
+    error = function(e) FALSE # nolint: silent_error_handler_linter.
+  )
+}
 
 #' Extract All Table Names from a Lazy Query Object
 #'
