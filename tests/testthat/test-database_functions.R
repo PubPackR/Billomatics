@@ -1,6 +1,6 @@
-# collect_and_log, postgres_add_metadata and custom_decrypt_db. collect_and_log runs on an
-# in-memory SQLite (local_sqlite_table below); the DBI call of postgres_add_metadata is
-# stubbed.
+# collect_and_log, postgres_select, postgres_add_metadata and custom_decrypt_db.
+# collect_and_log and postgres_select run on an in-memory SQLite (local_sqlite_table
+# below); the DBI call of postgres_add_metadata is stubbed.
 
 local_sqlite_table <- function(env = parent.frame()) {
   testthat::skip_if_not_installed("RSQLite")
@@ -34,6 +34,51 @@ test_that("collect_and_log logs a failed query with its tables and passes the er
 
   expect_error(collect_and_log(broken, con = con), "no such table")
   expect_equal(logged, list(list(table = "raw.table_a", success = FALSE)))
+})
+
+test_that("postgres_select returns the rows and logs the read", {
+  con <- local_sqlite_table()
+  logged <- list()
+  local_mocked_bindings(postgres_log_data_selection = function(con, original_input, success, error_message) {
+    logged[[length(logged) + 1]] <<- list(table = original_input, success = success)
+  })
+
+  result <- postgres_select(con, "raw", "table_a", columns = c("id", "x"), where = "x > 1", limit = 5)
+
+  expect_equal(result, data.frame(id = 2L, x = 2))
+  expect_equal(logged, list(list(table = "raw.table_a", success = TRUE)))
+})
+
+test_that("postgres_select stops on a failed query, names the table and logs the reason", {
+  con <- local_sqlite_table()
+  logged <- list()
+  local_mocked_bindings(postgres_log_data_selection = function(con, original_input, success, error_message) {
+    logged[[length(logged) + 1]] <<- list(table = original_input, success = success, error = error_message)
+  })
+
+  expect_error(postgres_select(con, "raw", "table_b"), "could not read raw.table_b: no such table", fixed = TRUE)
+  expect_error(postgres_select(con, "raw", "table_a", columns = "y"), "could not read raw.table_a: no such column",
+               fixed = TRUE)
+
+  expect_equal(vapply(logged, `[[`, "", "table"), c("raw.table_b", "raw.table_a"))
+  expect_false(any(vapply(logged, `[[`, NA, "success")))
+  expect_match(logged[[1]]$error, "no such table")
+})
+
+test_that("postgres_select keeps the rows and the query's own error when logging fails", {
+  con <- local_sqlite_table()
+  local_mocked_bindings(postgres_log_data_selection = function(...) stop("log table is gone"))
+
+  expect_warning(
+    result <- postgres_select(con, "raw", "table_a"),
+    "could not log the read of raw.table_a: log table is gone"
+  )
+  expect_equal(nrow(result), 2)
+
+  expect_warning(
+    expect_error(postgres_select(con, "raw", "table_b"), "no such table"),
+    "could not log the read of raw.table_b: log table is gone"
+  )
 })
 
 test_that("postgres_add_metadata quotes key and value and sends NA as NULL", {

@@ -704,16 +704,15 @@ check_job_marks <- function(all_marks, job_keys, max_age_hours = 26,
 #' @param limit Optional number of rows to limit the result. If not provided, no limit is applied. Example: `limit = 10`
 #'   will return at most 10 rows.
 #'
-#' @return A data frame containing the selected rows from the specified table. If the query fails, an empty data frame
-#'   is returned,
-#'         and an error message is logged.
+#' @return A data frame containing the selected rows from the specified table. The function stops when the query fails;
+#'   the message names the table and holds the database's own error.
 #'
 #' @details
 #' - This function builds a SQL `SELECT` query by combining the specified columns, table, optional `WHERE` clause, and
 #'   row limit.
-#' - The function logs the successful execution of the query along with the number of rows retrieved in the
-#'   `raw.metadata_data_selection_log` table.
-#' - In case of an error, the failure is logged, including the SQL query and the error message.
+#' - The function logs the successful read of the table in `raw.metadata_data_selection_log`.
+#' - When the query fails, the table and the error message are logged with `success = FALSE` before the function stops.
+#' - When the logging itself fails, the function warns and still returns the rows, or raises the query's own error.
 #' - SQL parameters (such as in the `WHERE` clause) should be sanitized and handled appropriately to avoid SQL injection
 #'   risks.
 #'
@@ -757,16 +756,21 @@ postgres_select <- function(con, schema, table, columns = "*", where = NULL, lim
     query <- paste(query, "LIMIT", limit)
   }
 
-  # Ausführung + Logging
-  result <- tryCatch({
-    df <- DBI::dbGetQuery(con, query)
-    postgres_log_data_selection(con, original_input, success = TRUE)
-    df
-  }, error = function(e) {
-    postgres_log_data_selection(con, original_input, success = FALSE, error_message = e$message)
-    message("Error in postgres_select: ", e$message)
-    return(NULL)
+  # Logging has its own tryCatch: a failed log line neither loses the rows nor hides the query's error
+  log_read <- function(success, error_message = NA_character_) {
+    tryCatch(
+      postgres_log_data_selection(con, original_input, success = success, error_message = error_message),
+      error = function(e) {
+        warning("postgres_select could not log the read of ", original_input, ": ", conditionMessage(e), call. = FALSE)
+      }
+    )
+  }
+
+  result <- tryCatch(DBI::dbGetQuery(con, query), error = function(e) {
+    log_read(success = FALSE, error_message = conditionMessage(e))
+    stop("postgres_select could not read ", original_input, ": ", conditionMessage(e), call. = FALSE)
   })
+  log_read(success = TRUE)
 
   return(result)
 }
