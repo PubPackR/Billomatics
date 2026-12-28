@@ -81,6 +81,38 @@ test_that("postgres_select keeps the rows and the query's own error when logging
   )
 })
 
+test_that("a failed log line stops a good read when the caller has a transaction open", {
+  con <- local_sqlite_table()
+  local_mocked_bindings(
+    postgres_log_data_selection = function(...) stop("log table is gone"),
+    in_open_transaction = function(con) TRUE
+  )
+
+  expect_error(postgres_select(con, "raw", "table_a"), "could not log the read of raw.table_a: log table is gone")
+  expect_error(collect_and_log(dplyr::tbl(con, I("raw.table_a")), con = con), "could not log .*: log table is gone")
+  # A failed query still raises its own error
+  expect_warning(expect_error(postgres_select(con, "raw", "table_b"), "no such table"), "log table is gone")
+})
+
+test_that("in_open_transaction is FALSE without a usable RPostgres connection", {
+  con <- local_sqlite_table()
+  expect_false(in_open_transaction(con))
+  expect_false(in_open_transaction(structure(list(), class = "PqConnection")))
+  expect_false(in_open_transaction(stop("object 'con' not found")))
+})
+
+test_that("collect_and_log without a connection to log on warns once, about the log line", {
+  con <- local_sqlite_table()
+
+  warnings <- testthat::capture_warnings(
+    result <- collect_and_log(dplyr::tbl(con, I("raw.table_a")), con = stop("object 'con' not found"))
+  )
+
+  expect_equal(nrow(result), 2)
+  expect_length(warnings, 1)
+  expect_match(warnings, "could not log .*object 'con' not found")
+})
+
 test_that("postgres_add_metadata quotes key and value and sends NA as NULL", {
   sent <- character()
   mockery::stub(postgres_add_metadata, "DBI::dbExecute", function(con, sql) {

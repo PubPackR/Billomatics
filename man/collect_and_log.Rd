@@ -22,6 +22,8 @@ The function takes the table names from the whole query tree in \code{tbl$lazy_q
 query, both sides of a join or union, and the tables inside subqueries. It writes one log row per table.
 When the query fails, the tables are logged with \code{success = FALSE} and the error is raised again.
 When the logging itself fails, the function warns and still returns the result, or raises the query's own error.
+After a good read inside a transaction the caller opened on an RPostgres connection it stops instead: the failed
+line aborts that transaction, and its COMMIT would drop the caller's writes without an error.
 }
 \examples{
 \dontrun{

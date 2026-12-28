@@ -44,6 +44,8 @@ row limit.
 \item The function logs the successful read of the table in \code{raw.metadata_data_selection_log}.
 \item When the query fails, the table and the error message are logged with \code{success = FALSE} before the function stops.
 \item When the logging itself fails, the function warns and still returns the rows, or raises the query's own error.
+After a good read inside a transaction the caller opened on an RPostgres connection it stops instead: the failed
+line aborts that transaction, and its COMMIT would drop the caller's writes without an error.
 \item SQL parameters (such as in the \code{WHERE} clause) should be sanitized and handled appropriately to avoid SQL injection
 risks.
 }
