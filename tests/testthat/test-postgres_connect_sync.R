@@ -332,7 +332,7 @@ mock_dropped_views <- function(env, definitions) {
     .package = "DBI", .env = env
   )
   local_mocked_bindings(
-    keep_dropped_view = function(con, name, sql) state$kept <- c(state$kept, name),
+    keep_dropped_view = function(con, name, sql, ...) state$kept <- c(state$kept, name),
     production_view_definitions = function(names, ssh_key_path, passphrase) {
       state$asked <- c(state$asked, names)
       data.frame(name = character(), sql = character())
@@ -387,6 +387,31 @@ test_that("an interrupted download stops the call and brings the dropped views b
   expect_identical(state$relations, "s.fine")
   expect_identical(state$kept, "s.own")
   expect_match(messages, "View s.own could not be created", all = FALSE)
+})
+
+test_that("a second Esc while the dropped views come back loses none of them", {
+  mock_sync(environment(), tables_to_pull = c("s.a", "s.b"), pull = function(table) stop_interrupted())
+  state <- mock_dropped_views(environment(), c(own = "broken", fine = "SELECT 1", last = "SELECT 2"))
+  relations <- local_relations
+  state$esc <- TRUE
+  local_mocked_bindings(local_relations = function(con) {
+    if (state$esc) {
+      state$esc <- FALSE
+      rlang::interrupt()
+    }
+    relations(con)
+  })
+
+  # The second Esc waits until the views are there; R lets it through while the call ends or at Sys.sleep().
+  # Not is_interrupted(): an Esc while capture.output() ends would leave the output diverted
+  tryCatch({
+    tryCatch(sync(needed_tables = c("s.a", "s.b")), interrupt = function(e) NULL)
+    Sys.sleep(0.1)
+  }, interrupt = function(e) NULL)
+
+  expect_false(state$esc)
+  expect_setequal(state$relations, c("s.fine", "s.last"))
+  expect_identical(state$kept, "s.own")
 })
 
 test_that("a function definition runs as it is, with its plus signs", {

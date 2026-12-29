@@ -212,9 +212,10 @@ postgres_connect <- function(postgres_keys = NULL,
         message(sprintf("\U0001f4be %d View(s) gesichert: %s", nrow(views), paste(views$name, collapse = ", ")))
       }
       # Esc or an error ends the call early: the views dropped until then come back, or are reported.
-      # try(), so that the first error is the one the user sees
+      # try(), so that the first error is the one the user sees. suspendInterrupts(), here and below: Esc
+      # waits until the views are created or their definitions are kept, as nothing else has them any more
       views_done <- FALSE
-      on.exit(if (!views_done) try(report_views(con, restore_local_views(con, views))), add = TRUE)
+      on.exit(suspendInterrupts(if (!views_done) try(report_views(con, restore_local_views(con, views)))), add = TRUE)
 
       queue <- tables_to_pull
       pulled_names <- character()
@@ -267,7 +268,7 @@ postgres_connect <- function(postgres_keys = NULL,
           }
         }
 
-        views <- restore_local_views(con, views)
+        suspendInterrupts(views <- restore_local_views(con, views))
         # A local definition can fail once a column has its production type, e.g. a cast to text that
         # PostgreSQL had dropped because the local column was text. Production's definition fits.
         lost <- setdiff(views$name[!is.na(views$error)], pulled_names)
@@ -283,8 +284,10 @@ postgres_connect <- function(postgres_keys = NULL,
           }
         }
       }
-      views_done <- TRUE
-      missing_views <- intersect(report_views(con, views), needed_tables)
+      suspendInterrupts({
+        views_done <- TRUE
+        missing_views <- intersect(report_views(con, views), needed_tables)
+      })
       # A needed view can fail because a table under it is no longer the copy that the sync made
       under_missing <- unlist(view_tables[missing_views])
       if (length(under_missing) > 0) {
@@ -905,19 +908,18 @@ postgres_restart_identities <- function(con) {
     schema <- tables$table_schema[i]
     table <- tables$table_name[i]
 
-    max_id_qry <- sprintf("SELECT MAX(id) FROM %s.%s", DBI::dbQuoteIdentifier(con, schema),
-                          DBI::dbQuoteIdentifier(con, table))
-    max_id <- DBI::dbGetQuery(con, max_id_qry)[[1]]
-
-    if (is.na(max_id)) max_id <- 0
+    # As text from PostgreSQL: R writes a number like 100000 as 1e+05
+    next_id_qry <- sprintf("SELECT (COALESCE(MAX(id), 0)::bigint + 1)::text FROM %s.%s",
+                           DBI::dbQuoteIdentifier(con, schema), DBI::dbQuoteIdentifier(con, table))
+    next_id <- DBI::dbGetQuery(con, next_id_qry)[[1]]
 
     alter_qry <- sprintf("ALTER TABLE %s.%s ALTER COLUMN id RESTART WITH %s",
                          DBI::dbQuoteIdentifier(con, schema),
                          DBI::dbQuoteIdentifier(con, table),
-                         as.character(max_id + 1))
+                         next_id)
 
     DBI::dbExecute(con, alter_qry)
-    #message(sprintf("Identity 'id' in %s.%s auf %s gesetzt", schema, table, as.character(max_id + 1)))
+    #message(sprintf("Identity 'id' in %s.%s auf %s gesetzt", schema, table, next_id))
   }
 
   invisible(NULL)
@@ -1561,17 +1563,18 @@ local_view_definitions <- function(con) {
 #' @param con Local DBI connection.
 #' @param views The data frame from `local_view_definitions()`.
 #' @return `views` with a row for each name in `billomatics_sync.dropped_views` that does not exist locally,
-#'   with its newest definition.
+#'   with its newest definition. A view whose name a production table has taken is left out: a script that
+#'   lists the table must never read the old view in its place.
 #' @noRd
 add_dropped_views <- function(con, views) {
   # ---- start ---- #
   if (!has_dropped_views(con)) return(views)
   dropped <- DBI::dbGetQuery(con, "
-    SELECT DISTINCT ON (view_name) view_name, definition
+    SELECT DISTINCT ON (view_name) view_name, definition, try_again
     FROM billomatics_sync.dropped_views
     ORDER BY view_name, dropped_at DESC
   ")
-  dropped <- dropped[!dropped$view_name %in% local_relations(con)$name, ]
+  dropped <- dropped[dropped$try_again & !dropped$view_name %in% local_relations(con)$name, ]
   rbind(views, view_rows(dropped$view_name, dropped$definition, from_earlier_call = TRUE))
 }
 
@@ -1718,13 +1721,14 @@ report_views <- function(con, views) {
 
   for (i in which(!is.na(views$local_sql) & is.na(views$error))) {
     name <- views$name[i]
-    replaced <- if (name %in% tables) {
+    is_table <- name %in% tables
+    replaced <- if (is_table) {
       "it is a table on production, so it is one here now."
     } else if (views$from_production[i] && !views$production_first[i]) {
       "its local definition no longer fits, so it has production's now."
     }
     if (!is.null(replaced)) {
-      keep_dropped_view(con, name, views$local_sql[i])
+      keep_dropped_view(con, name, views$local_sql[i], try_again = !is_table)
       message(sprintf("\u2139\ufe0f View %s: %s The local definition is kept in billomatics_sync.dropped_views.",
                       name, replaced))
     } else if (views$from_earlier_call[i] && !views$from_production[i]) {
@@ -1763,15 +1767,17 @@ report_views <- function(con, views) {
 #' @param con Local DBI connection.
 #' @param name The view, `"schema.view"`.
 #' @param sql The statement that created it.
+#' @param try_again `FALSE` when the definition is only kept for the user to look up, because a production
+#'   table has the view's name now; `TRUE` when the next downloads try to create the view again.
 #' @return `invisible(NULL)`; called for its effect.
 #' @noRd
-keep_dropped_view <- function(con, name, sql) {
+keep_dropped_view <- function(con, name, sql, try_again = TRUE) {
   # ---- start ---- #
   if (!has_dropped_views(con)) {
     DBI::dbExecute(con, "CREATE SCHEMA IF NOT EXISTS billomatics_sync")
     DBI::dbExecute(con, paste(
       "CREATE TABLE IF NOT EXISTS billomatics_sync.dropped_views (view_name text NOT NULL,",
-      "definition text NOT NULL, dropped_at timestamptz NOT NULL)"
+      "definition text NOT NULL, dropped_at timestamptz NOT NULL, try_again boolean NOT NULL)"
     ))
   }
   # The same definition once, as a view can be dropped by several calls, with the time of the last one:
@@ -1779,13 +1785,13 @@ keep_dropped_view <- function(con, name, sql) {
   name_sql <- DBI::dbQuoteString(con, name)
   definition_sql <- DBI::dbQuoteString(con, sql)
   kept_before <- DBI::dbExecute(con, paste0(
-    "UPDATE billomatics_sync.dropped_views SET dropped_at = now() WHERE view_name = ", name_sql,
-    " AND definition = ", definition_sql
+    "UPDATE billomatics_sync.dropped_views SET dropped_at = now(), try_again = ", try_again,
+    " WHERE view_name = ", name_sql, " AND definition = ", definition_sql
   ))
   if (kept_before == 0) {
     DBI::dbExecute(con, paste0(
-      "INSERT INTO billomatics_sync.dropped_views (view_name, definition, dropped_at) VALUES (", name_sql, ", ",
-      definition_sql, ", now())"
+      "INSERT INTO billomatics_sync.dropped_views (view_name, definition, dropped_at, try_again) VALUES (",
+      name_sql, ", ", definition_sql, ", now(), ", try_again, ")"
     ))
   }
   invisible(NULL)

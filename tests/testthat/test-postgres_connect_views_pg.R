@@ -354,3 +354,96 @@ test_that("a lost view comes back with the definition it had last", {
   expect_identical(views$local_sql[views$name == view], definition("first"))
   expect_length(dropped_definitions(db, "mine"), 2)
 })
+
+test_that("Esc while the views are created or reported loses no local definition", {
+  # The function, with Esc pressed once after the first result for which `when` is TRUE
+  esc_once <- function(real, when) {
+    force(real)
+    state <- new.env()
+    state$pressed <- FALSE
+    function(...) {
+      result <- real(...)
+      if (!state$pressed && when(result)) {
+        state$pressed <- TRUE
+        rlang::interrupt()
+      }
+      result
+    }
+  }
+  after_stand_in <- function(relations) {
+    any(grepl("\\.base_v$", relations$name)) && !any(grepl("\\.top_v$", relations$name))
+  }
+  moments <- list(
+    created = list(local_relations = esc_once(local_relations, after_stand_in)),
+    reported = list(keep_dropped_view = local({
+      keep <- keep_dropped_view
+      esc <- esc_once(function(...) NULL, function(result) TRUE)
+      function(...) {
+        esc()
+        keep(...)
+      }
+    }))
+  )
+
+  for (moment in moments) {
+    local({
+      sides <- local_older_copies()
+      run_sql(sides$production, sides$local,
+              "CREATE VIEW {s}.base_v AS SELECT id FROM {s}.leads WHERE payload::text LIKE '%a%'",
+              "CREATE VIEW {s}.top_v AS SELECT id FROM {s}.base_v")
+      run_sql(sides$local$con, sides$local,
+              "CREATE VIEW {s}.base_v AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'",
+              "CREATE VIEW {s}.top_v AS SELECT id, 'mine' AS own FROM {s}.base_v")
+      do.call(local_mocked_bindings, moment)
+
+      expect_true(is_interrupted({
+        sync_both(sides$local, "leads")
+        Sys.sleep(0.1)
+      }))
+
+      expect_identical(rows_of(sides$local, "top_v")$own, "mine")
+      expect_match(dropped_definitions(sides$local, "base_v"), "payload ~~ '%a%'", fixed = TRUE)
+    })
+  }
+})
+
+test_that("an old view does not take the place of a production table that replaced it", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local, "CREATE TABLE {s}.x AS SELECT 5 AS id")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.x AS SELECT 99 AS id FROM {s}.leads")
+  connect <- function(update, ...) {
+    quietly(postgres_connect(con = sides$local$con, local_dbname = "postgres", force_interactive = TRUE,
+                             needed_tables = paste0(sides$local$schema, ".", c(...)), update_local_tables = update))
+  }
+  connect(TRUE, "leads", "x")
+  run_sql(sides$local$con, sides$local, "DROP TABLE {s}.x")
+
+  # Without VPN, and when only this download fails
+  local({
+    local_mocked_bindings(connect_to_studyflix_ssh = function(...) stop("no VPN"))
+    expect_error(connect(FALSE, "x"), "no VPN")
+  })
+  expect_identical(local_views(sides$local), character())
+  local({
+    local_mocked_bindings(download_table_via_ssh = function(...) FALSE)
+    expect_error(connect(FALSE, "x"), "1 table\\(s\\) could not be downloaded: .*x")
+  })
+  expect_identical(local_views(sides$local), character())
+
+  connect(FALSE, "x")
+  expect_identical(rows_of(sides$local, "x")$id, 5L)
+  expect_match(dropped_definitions(sides$local, "x"), "99", fixed = TRUE)
+})
+
+test_that("a view that is lost again after a table had its name gets another try", {
+  db <- local_test_schema()
+  view <- paste0(db$schema, ".mine")
+  definition <- sprintf("CREATE OR REPLACE VIEW %s AS SELECT 1 AS id", view)
+  tried_again <- function() view %in% add_dropped_views(db$con, local_view_definitions(db$con))$name
+
+  keep_dropped_view(db$con, view, definition, try_again = FALSE)
+  expect_false(tried_again())
+  keep_dropped_view(db$con, view, definition)
+  expect_true(tried_again())
+  expect_length(dropped_definitions(db, "mine"), 1)
+})
