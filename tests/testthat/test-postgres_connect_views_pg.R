@@ -43,6 +43,7 @@ local_older_copies <- function(env = parent.frame()) {
     run_sql(db$con, db, paste0("CREATE TABLE {s}.", table, " (id int, ref text, payload text)"),
             paste0("INSERT INTO {s}.", table, " ", row))
   }
+  mark_older_copies(db, "leads", "calls")
   list(local = db, production = production)
 }
 
@@ -66,6 +67,7 @@ test_that("a table that only a local view reads is kept in both modes", {
   sides <- local_older_copies()
   run_sql(sides$local$con, sides$local, "CREATE TABLE {s}.mine AS SELECT 7 AS n",
           "CREATE VIEW {s}.pairs AS SELECT n AS id FROM {s}.mine")
+  mark_older_copies(sides$local, "mine")
   run_sql(sides$production, sides$local, "CREATE VIEW {s}.pairs AS SELECT id FROM {s}.leads")
 
   utils::capture.output(suppressMessages(
@@ -153,6 +155,7 @@ test_that("a local table that is a view on production is replaced by it, once", 
   run_sql(sides$production, sides$local, "CREATE VIEW {s}.ids AS SELECT id FROM {s}.leads")
   run_sql(sides$local$con, sides$local, "CREATE TABLE {s}.ids AS SELECT 99 AS id",
           "CREATE VIEW {s}.my_ids AS SELECT id FROM {s}.ids")
+  mark_older_copies(sides$local, "ids")
 
   sync_both(sides$local, "leads", "ids")
 
@@ -165,6 +168,7 @@ test_that("a local table is kept when production's view cannot be created here",
   run_sql(sides$production, sides$local, "CREATE TABLE {s}.elsewhere AS SELECT 1 AS id",
           "CREATE VIEW {s}.ids AS SELECT id FROM {s}.elsewhere")
   run_sql(sides$local$con, sides$local, "CREATE TABLE {s}.ids AS SELECT 99 AS id")
+  mark_older_copies(sides$local, "ids")
 
   messages <- sync_both(sides$local, "ids")
 
@@ -296,7 +300,7 @@ test_that("a needed view that fails over a table created anew names that table",
     utils::capture.output(messages <- testthat::capture_messages(
       expect_error(connect(update, "pairs"), "1 view\\(s\\) could not be created: .*pairs")
     ))
-    expect_match(messages, "created these tables anew .* they are kept: \\S+\\.calls\\. To download", all = FALSE)
+    expect_match(messages, "has created these local tables; they are kept: \\S+\\.calls\\. To replace", all = FALSE)
   }
 
   # The message's advice helps
@@ -375,12 +379,12 @@ test_that("Esc while the views are created or reported loses no local definition
   }
   moments <- list(
     created = list(local_relations = esc_once(local_relations, after_stand_in)),
-    reported = list(keep_dropped_view = local({
-      keep <- keep_dropped_view
+    reported = list(report_views = local({
+      report <- report_views
       esc <- esc_once(function(...) NULL, function(result) TRUE)
       function(...) {
         esc()
-        keep(...)
+        report(...)
       }
     }))
   )
@@ -405,6 +409,34 @@ test_that("Esc while the views are created or reported loses no local definition
       expect_match(dropped_definitions(sides$local, "base_v"), "payload ~~ '%a%'", fixed = TRUE)
     })
   }
+})
+
+test_that("a call that ends without its last steps loses no local view", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 7 AS own FROM {s}.leads")
+  # As when R is closed during the second download: nothing reaches the local database any more. RPostgres
+  # opens a connection that the server ended again, so the test closes it
+  sync_con <- DBI::dbConnect(RPostgres::Postgres(), host = "localhost", user = "postgres", dbname = "postgres",
+                             port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")))
+  download <- download_table_via_ssh
+  local({
+    local_mocked_bindings(download_table_via_ssh = function(table, ...) {
+      if (grepl("calls", table)) DBI::dbDisconnect(sync_con)
+      download(table, ...)
+    })
+    quietly(expect_error(
+      postgres_connect(con = sync_con, local_dbname = "postgres", force_interactive = TRUE,
+                       needed_tables = paste0(sides$local$schema, c(".leads", ".calls")))
+    ))
+  })
+  expect_identical(ref_type(sides$local, "leads"), "uuid")
+  expect_identical(local_views(sides$local), character())
+
+  messages <- sync_both(sides$local, "leads", "calls")
+
+  expect_identical(rows_of(sides$local, "mine")$own, 7L)
+  expect_match(messages, "mine, which an earlier call had lost, is back", all = FALSE)
+  expect_identical(dropped_definitions(sides$local, "mine"), character())
 })
 
 test_that("an old view does not take the place of a production table that replaced it", {

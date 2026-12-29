@@ -178,7 +178,6 @@ mock_pull <- function(env, downloads = TRUE) {
       calls$columns <- columns
       downloads
     },
-    forget_local_copy = function(...) calls$steps <- c(calls$steps, "forget"),
     record_local_copy = function(...) calls$steps <- c(calls$steps, "record"),
     write_table_with_metadata = function(schema, table_name, ...) {
       calls$written <- c(calls$written, paste0(schema, ".", table_name))
@@ -202,8 +201,8 @@ test_that("pulling a table runs in a session that is not interactive", {
   expect_identical(calls$written, "s.t")
   # PostgreSQL calculates a generated column itself
   expect_identical(calls$columns, "id")
-  # An interrupt while writing leaves the table without a record, so the next call downloads it again
-  expect_identical(calls$steps, c("forget", "write", "record"))
+  # Only a table with all its rows is recorded as copied, so the next call downloads an interrupted one again
+  expect_identical(calls$steps, c("write", "record"))
 })
 
 test_that("a table that fails to download stops the pull and keeps the passphrase", {
@@ -242,6 +241,7 @@ mock_sync <- function(env, database = "studyflix_local", tables_to_pull = charac
       pull(table)
     },
     postgres_restart_identities = function(...) NULL,
+    create_local_copy_records = function(...) NULL,
     has_dropped_views = function(...) FALSE,
     .env = env
   )
@@ -332,7 +332,12 @@ mock_dropped_views <- function(env, definitions) {
     .package = "DBI", .env = env
   )
   local_mocked_bindings(
-    keep_dropped_view = function(con, name, sql, ...) state$kept <- c(state$kept, name),
+    keep_dropped_view = function(con, name, sql, ...) {
+      is_new <- !name %in% state$kept
+      state$kept <- union(state$kept, name)
+      is_new
+    },
+    forget_dropped_view = function(con, name, sql) state$kept <- setdiff(state$kept, name),
     production_view_definitions = function(names, ssh_key_path, passphrase) {
       state$asked <- c(state$asked, names)
       data.frame(name = character(), sql = character())
@@ -374,8 +379,10 @@ test_that("a needed view that its local definition cannot bring back is taken fr
 })
 
 test_that("an interrupted download stops the call and brings the dropped views back", {
-  seen <- mock_sync(environment(), tables_to_pull = c("s.a", "s.b"),
-                    pull = function(table) stop_interrupted())
+  seen <- mock_sync(environment(), tables_to_pull = c("s.a", "s.b"), pull = function(table) {
+    state$kept_at_download <- state$kept
+    stop_interrupted()
+  })
   state <- mock_dropped_views(environment(), c(own = "broken", fine = "SELECT 1"))
 
   messages <- capture_messages(tryCatch({
@@ -384,6 +391,8 @@ test_that("an interrupted download stops the call and brings the dropped views b
   }, interrupt = function(e) NULL))
 
   expect_named(seen$pulls, "s.a")
+  # Closing R runs no more code, so all definitions are kept before the first table is replaced
+  expect_setequal(state$kept_at_download, c("s.own", "s.fine"))
   expect_identical(state$relations, "s.fine")
   expect_identical(state$kept, "s.own")
   expect_match(messages, "View s.own could not be created", all = FALSE)

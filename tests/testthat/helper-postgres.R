@@ -46,3 +46,12 @@ upsert_temp_tables <- function(con) {
     "AND (relname LIKE 'temp\\_upsert\\_%' OR relname LIKE 'temp\\_delete\\_%')"
   ))$n
 }
+
+# Marks local tables as copies of an older version, as the first sync of this version does
+mark_older_copies <- function(db, ...) {
+  for (table in paste0(db$schema, ".", c(...))) {
+    record_local_copy(db$con, table)
+    DBI::dbExecute(db$con, sprintf("UPDATE billomatics_sync.table_copies SET copy_version = 0 WHERE table_name = '%s'",
+                                   table))
+  }
+}

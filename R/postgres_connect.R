@@ -51,10 +51,10 @@
 #' - Missing or outdated tables will be automatically synchronized from the production environment.
 #' - Replacing a table drops the local views that read it; they are created again at the end. A view whose local
 #'   definition no longer fits gets production's one. The definition of a view that cannot be created again is
-#'   kept in the local table `billomatics_sync.dropped_views`, and the next download tries it once more.
-#' - A table that something else has dropped and created since its download, such as a script or an older version of
-#'   this package, is downloaded again if it is in `needed_tables` and `update_local_tables = TRUE`. Otherwise
-#'   it is kept, with a message.
+#'   kept in the local table `billomatics_sync.dropped_views`, and the next download tries it once more. While
+#'   tables are downloaded, all local definitions are kept there, so closing R in the meantime loses no view.
+#' - A local table that something else has created, such as a script or an older version of this package, is
+#'   replaced if it is in `needed_tables` and `update_local_tables = TRUE`. Otherwise it is kept, with a message.
 #'
 #' @examples
 #' \dontrun{
@@ -165,6 +165,9 @@ postgres_connect <- function(postgres_keys = NULL,
       ), connected_database, local_dbname), call. = FALSE)
     }
 
+    # Before anything is downloaded or built: the tables that are there now are older copies
+    create_local_copy_records(con)
+
     # Bei update_local_tables = TRUE: SSH-Verbindung für intelligente Prüfung aufbauen
     ssh_session_for_check <- NULL
 
@@ -211,9 +214,12 @@ postgres_connect <- function(postgres_keys = NULL,
       if (nrow(views) > 0 && verbose) {
         message(sprintf("\U0001f4be %d View(s) gesichert: %s", nrow(views), paste(views$name, collapse = ", ")))
       }
+      # When R is closed or the local connection breaks, nothing below runs any more: the next download then
+      # brings the views back from the definitions kept here. report_views() removes those not needed
+      views <- keep_local_definitions(con, views)
       # Esc or an error ends the call early: the views dropped until then come back, or are reported.
       # try(), so that the first error is the one the user sees. suspendInterrupts(), here and below: Esc
-      # waits until the views are created or their definitions are kept, as nothing else has them any more
+      # waits until the views are created and reported
       views_done <- FALSE
       on.exit(suspendInterrupts(if (!views_done) try(report_views(con, restore_local_views(con, views)))), add = TRUE)
 
@@ -288,11 +294,11 @@ postgres_connect <- function(postgres_keys = NULL,
         views_done <- TRUE
         missing_views <- intersect(report_views(con, views), needed_tables)
       })
-      # A needed view can fail because a table under it is no longer the copy that the sync made
+      # A needed view can fail because a table under it is not the copy that the sync made
       under_missing <- unlist(view_tables[missing_views])
       if (length(under_missing) > 0) {
         states <- local_copy_states(con, unique(under_missing))
-        report_recreated_tables(names(states)[states == "recreated"])
+        report_other_tables(names(states)[states == "other"])
       }
 
       # Nach dem Laden aller Tabellen: Finale Überprüfung aller Identity-Sequenzen
@@ -620,8 +626,6 @@ postgres_pull_production_tables <- function(table = NULL,
     DBI::dbExecute(local_con, sprintf('CREATE SCHEMA IF NOT EXISTS "%s";', schema))
     DBI::dbExecute(local_con, "SET client_min_messages TO NOTICE;")
 
-    # Without its record, a table whose writing is interrupted is downloaded again by the next call
-    forget_local_copy(local_con, table)
     write_table_with_metadata(con = local_con, schema = schema, table_name = table_name,
                               table_file = table_file, file_columns = columns, metadata = metadata,
                               available_tables = available_tables, chunk_size = chunk_size, verbose = verbose)
@@ -951,6 +955,10 @@ write_table_with_metadata <- function(con, schema, table_name, table_file, file_
   DBI::dbExecute(con, "SET client_min_messages TO NOTICE;")
 
   meta <- metadata
+  # Until all rows are there, the record says that the copy is not complete, so the next call downloads a
+  # table again whose writing was interrupted. Once before the table exists, and then with its id
+  record_unfinished <- function() record_local_copy(con, paste0(schema, ".", table_name), version = 0L)
+  record_unfinished()
 
   # Beispiel: identity_columns ist ein data.frame mit Spalten, die Identity bekommen sollen
   if (!is.null(meta$identity_keys) && nrow(meta$identity_keys) > 0) {
@@ -964,6 +972,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_file, file_
                                          data_types = meta$data_types, id_col = col_name,
                                          generated_cols = meta$generated_columns)
   DBI::dbExecute(con, sql)
+  record_unfinished()
 
   # Collect metadata
   tbl_id <- DBI::Id(schema = schema, table = table_name)
@@ -1525,14 +1534,15 @@ local_relations <- function(con) {
 #' @param name The views, `"schema.view"`.
 #' @param local_sql The statement that creates each view as it was locally, or `NA`.
 #' @param from_earlier_call `TRUE` for views that an earlier call could not create again.
-#' @return A data frame with these three columns and production_sql and production_first, which
-#'   `add_production_view()` sets, and from_production and error, which `restore_local_views()` sets.
+#' @return A data frame with these three columns; newly_kept, which `keep_local_definitions()` sets;
+#'   production_sql and production_first, which `add_production_view()` sets; and from_production and error, which
+#'   `restore_local_views()` sets.
 #' @noRd
 view_rows <- function(name, local_sql = rep(NA_character_, length(name)), from_earlier_call = FALSE) {
   # ---- start ---- #
   n <- length(name)
   data.frame(name = name, local_sql = local_sql, from_earlier_call = rep(from_earlier_call, n),
-             production_sql = rep(NA_character_, n), production_first = rep(FALSE, n),
+             newly_kept = rep(FALSE, n), production_sql = rep(NA_character_, n), production_first = rep(FALSE, n),
              from_production = rep(FALSE, n), error = rep(NA_character_, n), stringsAsFactors = FALSE)
 }
 
@@ -1576,6 +1586,21 @@ add_dropped_views <- function(con, views) {
   ")
   dropped <- dropped[dropped$try_again & !dropped$view_name %in% local_relations(con)$name, ]
   rbind(views, view_rows(dropped$view_name, dropped$definition, from_earlier_call = TRUE))
+}
+
+#' Keep the definitions of the local views as long as the sync runs
+#'
+#' @param con Local DBI connection.
+#' @param views The data frame from `add_dropped_views()`.
+#' @return `views` with newly_kept, `TRUE` for a definition that was not in `billomatics_sync.dropped_views`
+#'   before. `report_views()` removes the definitions that need not stay.
+#' @noRd
+keep_local_definitions <- function(con, views) {
+  # ---- start ---- #
+  for (i in which(!views$from_earlier_call)) {
+    views$newly_kept[i] <- keep_dropped_view(con, views$name[i], views$local_sql[i])
+  }
+  views
 }
 
 #' Production's definitions of several views
@@ -1708,7 +1733,7 @@ restore_local_views <- function(con, views) {
   views
 }
 
-#' Report the views that did not come back as they were, and keep their definitions
+#' Report the views that did not come back as they were, and keep only their definitions
 #'
 #' @param con Local DBI connection.
 #' @param views The data frame from `restore_local_views()`.
@@ -1716,8 +1741,15 @@ restore_local_views <- function(con, views) {
 #' @noRd
 report_views <- function(con, views) {
   # ---- start ---- #
+  force(views) # The caller can pass restore_local_views() itself, which has to run first
   relations <- local_relations(con)
   tables <- relations$name[relations$is_table]
+
+  # A view that is there with its local definition has it itself. One that got production's on purpose keeps
+  # its local definition only if an earlier call had kept it
+  is_view <- views$name %in% setdiff(relations$name, tables)
+  not_needed <- is_view & (!views$from_production | (views$production_first & views$newly_kept))
+  for (i in which(!is.na(views$local_sql) & not_needed)) forget_dropped_view(con, views$name[i], views$local_sql[i])
 
   for (i in which(!is.na(views$local_sql) & is.na(views$error))) {
     name <- views$name[i]
@@ -1732,7 +1764,6 @@ report_views <- function(con, views) {
       message(sprintf("\u2139\ufe0f View %s: %s The local definition is kept in billomatics_sync.dropped_views.",
                       name, replaced))
     } else if (views$from_earlier_call[i] && !views$from_production[i]) {
-      forget_dropped_view(con, name, views$local_sql[i])
       message(sprintf("\u2705 View %s, which an earlier call had lost, is back.", name))
     }
   }
@@ -1744,7 +1775,7 @@ report_views <- function(con, views) {
       is_table <- name %in% tables
       message(sprintf("\u26a0 Production's view %s could not be created here: %s The local %s is kept.",
                       name, views$error[i], if (is_table) "table" else "view"))
-      # Without a record, every call would try it again
+      # As an older copy, every call would try it again
       if (is_table) record_local_copy(con, name)
       next
     }
@@ -1769,7 +1800,7 @@ report_views <- function(con, views) {
 #' @param sql The statement that created it.
 #' @param try_again `FALSE` when the definition is only kept for the user to look up, because a production
 #'   table has the view's name now; `TRUE` when the next downloads try to create the view again.
-#' @return `invisible(NULL)`; called for its effect.
+#' @return `TRUE` when the definition was not kept before, otherwise `FALSE`, invisibly.
 #' @noRd
 keep_dropped_view <- function(con, name, sql, try_again = TRUE) {
   # ---- start ---- #
@@ -1794,7 +1825,7 @@ keep_dropped_view <- function(con, name, sql, try_again = TRUE) {
       name_sql, ", ", definition_sql, ", now(), ", try_again, ")"
     ))
   }
-  invisible(NULL)
+  invisible(kept_before == 0)
 }
 
 #' Remove a definition from the kept ones, because its view is back
@@ -2314,51 +2345,57 @@ parse_column_data_types <- function(raw_output_string) {
 }
 
 # The version of the way the sync copies a table. Raise it when a change makes the copies that already
-# exist locally wrong: each of them is then downloaded once more. Copies made before 0.0.0.9209 have no
-# record at all; they can miss rows and have other column types than production.
+# exist locally wrong: each of them is then downloaded once more. 0 stands for the copies made before
+# 0.0.0.9209, which can miss rows and have other column types than production, and for unfinished ones.
 local_copy_version <- 1L
 
-#' Record that a local table was copied by this version of the sync
+#' Create the records of the copies, with every table that is there as an older copy
 #'
-#' The records are in the local database, in `billomatics_sync.table_copies`. PostgreSQL's id of the table
-#' tells a copy from a table that something else has created under the same name since.
+#' The records are in the local database, in `billomatics_sync.table_copies`. Versions before 0.0.0.9209 kept
+#' none, so the tables they copied are known only by being there at the first sync of a newer version. A
+#' table that comes later without a record was built by something else.
 #'
 #' @param con Local DBI connection.
-#' @param table Fully qualified table name, `"schema.table"`.
-#' @return `invisible(NULL)`; called for its effect.
+#' @return `invisible(NULL)`; called for its effect. Does nothing when the records exist.
 #' @noRd
-record_local_copy <- function(con, table) {
+create_local_copy_records <- function(con) {
   # ---- start ---- #
-  if (!has_local_copy_records(con)) {
-    DBI::dbExecute(con, "CREATE SCHEMA IF NOT EXISTS billomatics_sync")
-    DBI::dbExecute(con, paste(
-      "CREATE TABLE IF NOT EXISTS billomatics_sync.table_copies (table_name text PRIMARY KEY,",
-      "table_id oid NOT NULL, copy_version integer NOT NULL, copied_at timestamptz NOT NULL)"
-    ))
-  }
-  DBI::dbExecute(con, sprintf(
-    paste(
-      "INSERT INTO billomatics_sync.table_copies (table_name, table_id, copy_version, copied_at)",
-      "VALUES (%s, %s::regclass, %d, now()) ON CONFLICT (table_name) DO UPDATE",
-      "SET table_id = EXCLUDED.table_id, copy_version = EXCLUDED.copy_version, copied_at = EXCLUDED.copied_at"
-    ),
-    DBI::dbQuoteString(con, table), DBI::dbQuoteString(con, quote_pg_table(table)), local_copy_version
-  ))
+  if (has_local_copy_records(con)) return(invisible(NULL))
+  DBI::dbExecute(con, "CREATE SCHEMA IF NOT EXISTS billomatics_sync")
+  # A DO block is one statement: the records never exist without the older copies
+  DBI::dbExecute(con, "DO $billomatics$ BEGIN
+    CREATE TABLE billomatics_sync.table_copies (table_name text PRIMARY KEY, table_id oid NOT NULL,
+      copy_version integer NOT NULL, copied_at timestamptz NOT NULL);
+    INSERT INTO billomatics_sync.table_copies (table_name, table_id, copy_version, copied_at)
+    SELECT n.nspname || '.' || c.relname, c.oid, 0, now()
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('information_schema', 'pg_catalog', 'billomatics_sync');
+  END $billomatics$")
   invisible(NULL)
 }
 
-#' Remove the record of a local table's copy
+#' Record that a local table was copied by this version of the sync
+#'
+#' PostgreSQL's id of the table tells a copy from a table that something else has created under the same name
+#' since.
 #'
 #' @param con Local DBI connection.
 #' @param table Fully qualified table name, `"schema.table"`.
+#' @param version `0L` as long as the copy is not complete. The table can then be missing; its id is 0.
 #' @return `invisible(NULL)`; called for its effect.
 #' @noRd
-forget_local_copy <- function(con, table) {
+record_local_copy <- function(con, table, version = local_copy_version) {
   # ---- start ---- #
-  if (has_local_copy_records(con)) {
-    DBI::dbExecute(con, sprintf("DELETE FROM billomatics_sync.table_copies WHERE table_name = %s",
-                                DBI::dbQuoteString(con, table)))
-  }
+  create_local_copy_records(con)
+  DBI::dbExecute(con, sprintf(
+    paste(
+      "INSERT INTO billomatics_sync.table_copies (table_name, table_id, copy_version, copied_at)",
+      "VALUES (%s, COALESCE(to_regclass(%s)::oid, 0), %d, now()) ON CONFLICT (table_name) DO UPDATE",
+      "SET table_id = EXCLUDED.table_id, copy_version = EXCLUDED.copy_version, copied_at = EXCLUDED.copied_at"
+    ),
+    DBI::dbQuoteString(con, table), DBI::dbQuoteString(con, quote_pg_table(table)), version
+  ))
   invisible(NULL)
 }
 
@@ -2377,9 +2414,9 @@ has_local_copy_records <- function(con) {
 #' @param con Local DBI connection.
 #' @param tables Fully qualified table names, `"schema.table"`.
 #' @return A named character vector with those of `tables` that exist locally as a table, not as a view:
-#'   `"copied"` by the current `local_copy_version`; `"recreated"` when something else has dropped and created
-#'   the table since, such as a script or an older version of the sync; `"old"` without a record, so copied by
-#'   an older version, or interrupted while written.
+#'   `"copied"` by the current `local_copy_version`; `"old"` when an older version copied it, or when its writing
+#'   was interrupted; `"other"` when something else created it, such as a script or an older version of the sync
+#'   that runs beside this one.
 #' @noRd
 local_copy_states <- function(con, tables) {
   # ---- start ---- #
@@ -2389,22 +2426,24 @@ local_copy_states <- function(con, tables) {
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('information_schema', 'pg_catalog')
   ")
-  recorded <- if (has_local_copy_records(con)) {
-    DBI::dbGetQuery(con, sprintf(
-      "SELECT table_name AS name, table_id::text AS id FROM billomatics_sync.table_copies WHERE copy_version >= %d",
-      local_copy_version
-    ))
-  }
   tables <- intersect(tables, existing$name)
-  id <- existing$id[match(tables, existing$name)]
-  copied_id <- recorded$id[match(tables, recorded$name)]
-  states <- rep("old", length(tables))
-  states[tables %in% recorded$name] <- "recreated"
-  states[which(id == copied_id)] <- "copied"
+  # Before the first sync, every table is an older copy
+  if (!has_local_copy_records(con)) return(stats::setNames(rep("old", length(tables)), tables))
+
+  recorded <- DBI::dbGetQuery(con, sprintf(
+    "SELECT table_name AS name, table_id::text AS id, copy_version >= %d AS current FROM billomatics_sync.table_copies",
+    local_copy_version
+  ))
+  record <- recorded[match(tables, recorded$name), ]
+  same_table <- record$id == existing$id[match(tables, existing$name)]
+  states <- rep("other", length(tables))
+  # Id 0: the call was interrupted while it created the table
+  states[which(!record$current & (same_table | record$id == "0"))] <- "old"
+  states[which(record$current & same_table)] <- "copied"
   stats::setNames(states, tables)
 }
 
-#' The local tables that this version of the sync has not copied
+#' The local tables that an older version of the sync copied, or that are not complete
 #'
 #' @param con Local DBI connection.
 #' @param tables Fully qualified table names, `"schema.table"`.
@@ -2416,17 +2455,17 @@ local_copies_to_renew <- function(con, tables) {
   names(states)[states == "old"]
 }
 
-#' Name the tables that something else has created anew since their download
+#' Name the kept tables that something else than the sync created
 #'
-#' @param tables Those with the state `"recreated"` in `local_copy_states()` that are kept; can be empty.
+#' @param tables Those with the state `"other"` in `local_copy_states()` that are kept; can be empty.
 #' @return `invisible(NULL)`; called for its message.
 #' @noRd
-report_recreated_tables <- function(tables) {
+report_other_tables <- function(tables) {
   # ---- start ---- #
   if (length(tables) > 0) {
     message(sprintf(paste(
-      "\u2139\ufe0f A script or an older version of Billomatics has created these tables anew since their download;",
-      "they are kept: %s. To download them again, list them in needed_tables with update_local_tables = TRUE."
+      "\u2139\ufe0f A script or an older version of Billomatics has created these local tables; they are kept: %s.",
+      "To replace them with production's, list them in needed_tables with update_local_tables = TRUE."
     ), paste(tables, collapse = ", ")))
   }
   invisible(NULL)
@@ -2441,7 +2480,7 @@ report_recreated_tables <- function(tables) {
 #' - Tabellen werden nur aktualisiert wenn max(updated_at) oder Zeilenanzahl unterschiedlich
 #'
 #' In both modes, a local table that an older version of the sync copied is pulled once more, also when only a
-#' view in `tables` reads it. One that something else has created anew since is pulled with
+#' view in `tables` reads it. One that something else has created, such as a script, is pulled with
 #' `update_local_tables = TRUE`, and otherwise named in a message (`local_copy_states()`).
 #'
 #' @param tables Ein Character-Vektor mit vollqualifizierten Tabellennamen im Format `"schema.tabelle"`.
@@ -2467,10 +2506,10 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
       "and are downloaded once more: %s"
     ), length(copies_to_renew), paste(copies_to_renew, collapse = ", ")))
   }
-  # A script can have built the table anew on purpose, so only the update mode replaces it
-  recreated <- names(states)[states == "recreated"]
-  if (update_local_tables) copies_to_renew <- c(copies_to_renew, intersect(recreated, tables))
-  report_recreated_tables(setdiff(recreated, copies_to_renew))
+  # A script can have built the table on purpose, so only the update mode replaces it
+  other <- names(states)[states == "other"]
+  if (update_local_tables) copies_to_renew <- c(copies_to_renew, intersect(other, tables))
+  report_other_tables(setdiff(other, copies_to_renew))
 
   # Bei update_local_tables = FALSE: Nur fehlende Tabellen laden
   if (!update_local_tables) {

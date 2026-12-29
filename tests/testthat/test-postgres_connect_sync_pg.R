@@ -243,6 +243,7 @@ test_that("a table copied by an older version is downloaded once more, in both m
     "CREATE TABLE {db$schema}.leads AS SELECT g AS id, timestamptz '2026-12-29 08:00:00.5+00' AS updated_at ",
     "FROM generate_series(1, 5) g"
   ))
+  mark_older_copies(db, "leads")
   leads <- paste0(db$schema, ".leads")
 
   expect_identical(tables_to_pull(db, "leads", update_local_tables = FALSE), leads)
@@ -291,18 +292,64 @@ test_that("a table that something else created anew is replaced in the update mo
   expect_no_message(postgres_get_tables_to_pull(leads, db$con, FALSE))
 })
 
+test_that("a table that a script built is replaced in the update mode only", {
+  db <- local_test_schema()
+  local_remote_psql()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.scores AS SELECT 99 AS id, now() AS updated_at"))
+  scores <- paste0(db$schema, ".scores")
+
+  expect_message(kept <- postgres_get_tables_to_pull(scores, db$con, FALSE), paste0("they are kept: ", scores))
+  expect_identical(kept, character())
+  expect_identical(tables_to_pull(db, "scores", update_local_tables = TRUE, ssh_session = "session"), scores)
+})
+
+test_that("the first sync takes the tables that are there for older copies, and no later one", {
+  db <- local_test_schema()
+  # A database that no sync has used yet
+  fresh <- list(con = local_production(db), schema = db$schema)
+  states <- function() local_copy_states(fresh$con, paste0(db$schema, c(".before", ".after")))
+  DBI::dbExecute(fresh$con, glue::glue("CREATE TABLE {db$schema}.before (id int)"))
+  expect_identical(unname(states()), "old")
+
+  create_local_copy_records(fresh$con)
+  DBI::dbExecute(fresh$con, glue::glue("CREATE TABLE {db$schema}.after (id int)"))
+  create_local_copy_records(fresh$con)
+
+  expect_identical(unname(states()), c("old", "other"))
+})
+
 test_that("a table whose writing was interrupted is downloaded again by the next call", {
   db <- local_test_schema()
   local_remote_psql()
-  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.leads AS SELECT g AS id FROM generate_series(1, 5) g"))
-  pull(db, "leads")
+  leads <- paste0(db$schema, ".leads")
+  # The test server is also the production side, so an interrupted pull leaves no rows there either
+  build <- function() {
+    DBI::dbExecute(db$con, glue::glue("DROP TABLE IF EXISTS {leads}"))
+    DBI::dbExecute(db$con, glue::glue("CREATE TABLE {leads} AS SELECT g AS id FROM generate_series(1, 5) g"))
+  }
 
+  build()
   local({
     local_mocked_bindings(dbAppendTable = function(...) stop("interrupted"), .package = "DBI")
     expect_error(pull(db, "leads"), "interrupted")
   })
+  expect_identical(tables_to_pull(db, "leads", update_local_tables = FALSE), leads)
 
-  expect_identical(tables_to_pull(db, "leads", update_local_tables = FALSE), paste0(db$schema, ".leads"))
+  # A table that a script has built since is no unfinished copy
+  build()
+  expect_identical(tables_to_pull(db, "leads", update_local_tables = FALSE), character())
+
+  # Interrupted right after the empty table was created
+  local({
+    execute <- DBI::dbExecute
+    local_mocked_bindings(dbExecute = function(conn, statement, ...) {
+      result <- execute(conn, statement, ...)
+      if (grepl("^CREATE TABLE", statement)) stop("interrupted")
+      result
+    }, .package = "DBI")
+    expect_error(pull(db, "leads"), "interrupted")
+  })
+  expect_identical(tables_to_pull(db, "leads", update_local_tables = FALSE), leads)
 })
 
 test_that("a local view is not downloaded again", {
@@ -316,6 +363,7 @@ test_that("a table that is only local is kept when asked for, and is a failed do
   db <- local_test_schema()
   local_remote_psql()
   DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.not_deployed AS SELECT 1 AS id"))
+  mark_older_copies(db, "not_deployed")
   before <- table_content(db, "not_deployed")
   # Production answers with no columns for it
   answers <- get_table_metadata
