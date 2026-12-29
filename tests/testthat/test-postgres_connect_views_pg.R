@@ -278,3 +278,79 @@ test_that("the definition of a local view is kept when a table takes its name", 
   expect_match(messages, "x: it is a table on production", all = FALSE)
   expect_match(dropped_definitions(sides$local, "x"), "leads", fixed = TRUE)
 })
+
+test_that("a needed view that fails over a table created anew names that table", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local,
+          "CREATE VIEW {s}.pairs AS SELECT l.id FROM {s}.leads l JOIN {s}.calls c ON l.ref = c.ref")
+  sync_both(sides$local, "leads", "calls", "pairs")
+  # An older version of the sync, or a script, which also drops the view
+  run_sql(sides$local$con, sides$local, "DROP TABLE {s}.calls CASCADE",
+          "CREATE TABLE {s}.calls AS SELECT 1 AS id, 'x'::text AS ref")
+  connect <- function(update, ...) {
+    postgres_connect(con = sides$local$con, local_dbname = "postgres", force_interactive = TRUE,
+                     needed_tables = paste0(sides$local$schema, ".", c(...)), update_local_tables = update)
+  }
+
+  for (update in c(FALSE, TRUE)) {
+    utils::capture.output(messages <- testthat::capture_messages(
+      expect_error(connect(update, "pairs"), "1 view\\(s\\) could not be created: .*pairs")
+    ))
+    expect_match(messages, "created these tables anew .* they are kept: \\S+\\.calls\\. To download", all = FALSE)
+  }
+
+  # The message's advice helps
+  quietly(connect(TRUE, "pairs", "calls"))
+  expect_identical(rows_of(sides$local, "pairs")$id, 1L)
+})
+
+test_that("an own version of a view stays when only a view that it reads no longer fits", {
+  sides <- local_older_copies()
+  # top_a comes before base_v and does not read it on production, so it could be created at once
+  run_sql(sides$production, sides$local,
+          "CREATE VIEW {s}.base_v AS SELECT id FROM {s}.leads WHERE payload::text LIKE '%a%'",
+          "CREATE VIEW {s}.top_a AS SELECT id FROM {s}.leads", "CREATE VIEW {s}.top_z AS SELECT id FROM {s}.base_v")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.base_v AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'",
+          "CREATE VIEW {s}.top_a AS SELECT id, 'mine' AS own FROM {s}.base_v",
+          "CREATE VIEW {s}.top_z AS SELECT id, 'mine' AS own FROM {s}.base_v")
+
+  # top_z is listed, the other two are not
+  messages <- sync_both(sides$local, "leads", "top_z")
+
+  for (view in c("top_a", "top_z")) {
+    expect_identical(rows_of(sides$local, view)$own, "mine")
+    expect_identical(dropped_definitions(sides$local, view), character())
+    expect_false(any(grepl(paste0(view, ": its local definition no longer fits"), messages)))
+  }
+  expect_match(messages, "base_v: its local definition no longer fits", all = FALSE)
+})
+
+test_that("a listed view that only the laptop has does not stop the call once it is back", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local,
+          "CREATE VIEW {s}.kind_a AS SELECT id FROM {s}.leads WHERE payload::text LIKE '%a%'")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.kind_a AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'",
+          "CREATE VIEW {s}.my_top AS SELECT id FROM {s}.kind_a",
+          "CREATE VIEW {s}.my_pairs AS SELECT l.id FROM {s}.leads l JOIN {s}.calls c ON l.ref = c.ref")
+
+  # Gone until kind_a is back
+  sync_both(sides$local, "leads", "kind_a", "my_top")
+  expect_identical(rows_of(sides$local, "my_top")$id, 1L)
+
+  # Lost by the call before
+  expect_false("my_pairs" %in% local_views(sides$local))
+  sync_both(sides$local, "my_pairs", "calls")
+  expect_identical(rows_of(sides$local, "my_pairs")$id, 1L)
+})
+
+test_that("a lost view comes back with the definition it had last", {
+  db <- local_test_schema()
+  view <- paste0(db$schema, ".mine")
+  definition <- function(kind) sprintf("CREATE OR REPLACE VIEW %s AS SELECT '%s'::text AS kind", view, kind)
+
+  for (kind in c("first", "second", "first")) keep_dropped_view(db$con, view, definition(kind))
+  views <- add_dropped_views(db$con, local_view_definitions(db$con))
+
+  expect_identical(views$local_sql[views$name == view], definition("first"))
+  expect_length(dropped_definitions(db, "mine"), 2)
+})

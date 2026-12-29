@@ -214,11 +214,11 @@ postgres_connect <- function(postgres_keys = NULL,
       # Esc or an error ends the call early: the views dropped until then come back, or are reported.
       # try(), so that the first error is the one the user sees
       views_done <- FALSE
-      misfits <- character()
-      on.exit(if (!views_done) try(report_views(con, views, restore_local_views(con, views), misfits)), add = TRUE)
+      on.exit(if (!views_done) try(report_views(con, restore_local_views(con, views))), add = TRUE)
 
       queue <- tables_to_pull
       pulled_names <- character()
+      view_tables <- list()  # The production tables under each view that is pulled
       repeat {
         while (length(queue) > 0) {
           table_name <- queue[1]
@@ -259,38 +259,48 @@ postgres_connect <- function(postgres_keys = NULL,
           } else if (is.null(pulled$view_sql)) {
             available_tables <- c(available_tables, table_name)  # Füge die Tabelle der Liste hinzu
           } else {
-            # The view is created after the last table; the older copies that it reads are renewed before
-            views <- add_production_view(views, table_name, pulled$view_sql)
+            # The view is created after the last table; the older copies that it reads are renewed before.
+            # Only the update mode prefers production's definition to a local one that fits
+            views <- add_production_view(views, table_name, pulled$view_sql, first = update_local_tables)
+            view_tables[[table_name]] <- pulled$view_tables
             queue <- c(queue, setdiff(local_copies_to_renew(con, pulled$view_tables), c(queue, pulled_names)))
           }
         }
 
-        failed_views <- restore_local_views(con, views)
+        views <- restore_local_views(con, views)
         # A local definition can fail once a column has its production type, e.g. a cast to text that
         # PostgreSQL had dropped because the local column was text. Production's definition fits.
-        lost <- setdiff(failed_views$name, pulled_names)
+        lost <- setdiff(views$name[!is.na(views$error)], pulled_names)
         if (length(lost) == 0) break
-        misfits <- c(misfits, lost)
         queue <- intersect(lost, needed_tables)
         # A needed view can read one that is not in needed_tables, so production is asked for those too
         unlisted <- setdiff(lost, needed_tables)
         if (length(unlisted) > 0) {
           pulled_names <- c(pulled_names, unlisted)
           found <- production_view_definitions(unlisted, ssh_key_path, results)
-          for (i in seq_len(nrow(found))) views <- add_production_view(views, found$name[i], found$sql[i])
+          for (i in seq_len(nrow(found))) {
+            views <- add_production_view(views, found$name[i], found$sql[i], first = FALSE)
+          }
         }
       }
       views_done <- TRUE
-      missing_views <- report_views(con, views, failed_views, misfits)
+      missing_views <- intersect(report_views(con, views), needed_tables)
+      # A needed view can fail because a table under it is no longer the copy that the sync made
+      under_missing <- unlist(view_tables[missing_views])
+      if (length(under_missing) > 0) {
+        states <- local_copy_states(con, unique(under_missing))
+        report_recreated_tables(names(states)[states == "recreated"])
+      }
 
       # Nach dem Laden aller Tabellen: Finale Überprüfung aller Identity-Sequenzen
       # (als Sicherheit, falls irgendwo etwas schief ging)
       message("\U0001f504 \u00dcberpr\u00fcfe Identity-Sequenzen f\u00fcr alle Tabellen...")
       postgres_restart_identities(con = con)
 
-      # A script must not go on with a missing or stale table, nor without a view it needs
-      missing_views <- intersect(missing_views, needed_tables)
+      # A script must not go on with a missing or stale table, nor without a view it needs. In the default
+      # mode a view only has to be there, so one that production does not have is fine once it is back
       failed_tables <- setdiff(failed_tables, missing_views)
+      if (!update_local_tables) failed_tables <- setdiff(failed_tables, views$name[is.na(views$error)])
       if (length(failed_tables) + length(missing_views) > 0) {
         if (con_created_here) pool::poolClose(con)
         stop(
@@ -1508,11 +1518,26 @@ local_relations <- function(con) {
   ")
 }
 
+#' Rows of the data frame with the views that a sync creates again
+#'
+#' @param name The views, `"schema.view"`.
+#' @param local_sql The statement that creates each view as it was locally, or `NA`.
+#' @param from_earlier_call `TRUE` for views that an earlier call could not create again.
+#' @return A data frame with these three columns and production_sql and production_first, which
+#'   `add_production_view()` sets, and from_production and error, which `restore_local_views()` sets.
+#' @noRd
+view_rows <- function(name, local_sql = rep(NA_character_, length(name)), from_earlier_call = FALSE) {
+  # ---- start ---- #
+  n <- length(name)
+  data.frame(name = name, local_sql = local_sql, from_earlier_call = rep(from_earlier_call, n),
+             production_sql = rep(NA_character_, n), production_first = rep(FALSE, n),
+             from_production = rep(FALSE, n), error = rep(NA_character_, n), stringsAsFactors = FALSE)
+}
+
 #' The views of the local database with the statements that create them
 #'
 #' @param con Local DBI connection.
-#' @return A data frame with name (`"schema.view"`), local_sql, production_sql, which is `NA` until
-#'   `add_production_view()` sets it, and from_earlier_call, which `add_dropped_views()` sets.
+#' @return The data frame of `view_rows()`.
 #' @noRd
 local_view_definitions <- function(con) {
   # ---- start ---- #
@@ -1522,13 +1547,10 @@ local_view_definitions <- function(con) {
     WHERE schemaname NOT IN ('information_schema', 'pg_catalog')
   ")
   # sprintf() and not paste0(), which gives one row when there is no view
-  data.frame(
-    name = sprintf("%s.%s", saved$schemaname, saved$viewname),
-    local_sql = sprintf("CREATE OR REPLACE VIEW %s.%s AS %s", quote_pg_names(saved$schemaname),
-                        quote_pg_names(saved$viewname), saved$definition),
-    production_sql = rep(NA_character_, nrow(saved)),
-    from_earlier_call = rep(FALSE, nrow(saved)),
-    stringsAsFactors = FALSE
+  view_rows(
+    sprintf("%s.%s", saved$schemaname, saved$viewname),
+    sprintf("CREATE OR REPLACE VIEW %s.%s AS %s", quote_pg_names(saved$schemaname),
+            quote_pg_names(saved$viewname), saved$definition)
   )
 }
 
@@ -1550,9 +1572,7 @@ add_dropped_views <- function(con, views) {
     ORDER BY view_name, dropped_at DESC
   ")
   dropped <- dropped[!dropped$view_name %in% local_relations(con)$name, ]
-  rbind(views, data.frame(name = dropped$view_name, local_sql = dropped$definition,
-                          production_sql = rep(NA_character_, nrow(dropped)),
-                          from_earlier_call = rep(TRUE, nrow(dropped)), stringsAsFactors = FALSE))
+  rbind(views, view_rows(dropped$view_name, dropped$definition, from_earlier_call = TRUE))
 }
 
 #' Production's definitions of several views
@@ -1590,27 +1610,30 @@ production_view_definitions <- function(names, ssh_key_path, passphrase) {
 #' @param views The data frame from `local_view_definitions()`.
 #' @param name The view, `"schema.view"`; it may be new.
 #' @param sql The statement that creates it.
-#' @return `views` with the statement in production_sql.
+#' @param first `TRUE` when it replaces the local definition, `FALSE` when it only stands in for one that
+#'   no longer fits. Without a local definition it is always the first one.
+#' @return `views` with the statement in production_sql, and with production_first.
 #' @noRd
-add_production_view <- function(views, name, sql) {
+add_production_view <- function(views, name, sql, first) {
   # ---- start ---- #
-  if (!name %in% views$name) {
-    views <- rbind(views, data.frame(name = name, local_sql = NA_character_, production_sql = NA_character_,
-                                     from_earlier_call = FALSE))
-  }
-  views$production_sql[views$name == name] <- sql
+  if (!name %in% views$name) views <- rbind(views, view_rows(name))
+  row <- views$name == name
+  views$production_sql[row] <- sql
+  views$production_first[row] <- first | is.na(views$local_sql[row])
   views
 }
 
-#' Create the views that are missing, and those that production has defined
+#' Create the views that are missing, and those that get production's definition
 #'
-#' Production's definition goes first; the local one stands in when it fails. A local table with the name of
-#' a production view is replaced by the view, and stays when the view cannot be created.
+#' A view comes back with its local definition; production's stands in when that no longer fits. With
+#' production_first it is the other way round, also for a view that exists. A local table with the name of a
+#' production view is replaced by the view, and stays when the view cannot be created.
 #'
 #' @param con Local DBI connection.
-#' @param views The data frame from `local_view_definitions()` and `add_production_view()`.
-#' @return A data frame with name and error of the views that failed; one whose production definition failed
-#'   can still exist as it was.
+#' @param views The data frame of `view_rows()`.
+#' @return `views` with from_production, `TRUE` for a view that has production's definition, and error, `NA`
+#'   for a view that is as it should be. One whose production definition had to go first and failed has an
+#'   error and can still exist as it was.
 #' @noRd
 restore_local_views <- function(con, views) {
   # ---- start ---- #
@@ -1620,95 +1643,117 @@ restore_local_views <- function(con, views) {
       NA_character_
     }, error = function(e) conditionMessage(e))
   }
-  errors <- rep(NA_character_, nrow(views))
-  up_to_date <- is.na(views$production_sql)
+  create_from_production <- function(name, sql, tables) {
+    if (name %in% tables) {
+      # A DO block is one statement: when the view fails, the table is not dropped either. It accepts no
+      # second semicolon after the definition
+      sql <- paste0("DO $billomatics$ BEGIN DROP TABLE ", quote_pg_table(name), " CASCADE; ",
+                    sub("[;[:space:]]+$", "", sql), "; END $billomatics$")
+    }
+    error <- execute(sql)
+    if (is.na(error)) message(sprintf("\u2705 View %s created.", name))
+    error
+  }
+  views$error <- rep(NA_character_, nrow(views))
+  up_to_date <- !views$production_first
 
   # A view can fail because one that it reads is not back yet, so it goes on as long as one more succeeds
   repeat {
     relations <- local_relations(con)
-    open <- which(!up_to_date | !views$name %in% relations$name)
+    tables <- relations$name[relations$is_table]
+    is_missing <- !views$name %in% relations$name
+    open <- which(!up_to_date | is_missing)
     progress <- FALSE
     for (i in open) {
-      name <- views$name[i]
-      if (!is.na(views$production_sql[i])) {
-        sql <- views$production_sql[i]
-        if (name %in% relations$name[relations$is_table]) {
-          # A DO block is one statement: when the view fails, the table is not dropped either. It accepts no
-          # second semicolon after the definition
-          sql <- paste0("DO $billomatics$ BEGIN DROP TABLE ", quote_pg_table(name), " CASCADE; ",
-                        sub("[;[:space:]]+$", "", sql), "; END $billomatics$")
-        }
-        errors[i] <- execute(sql)
-        up_to_date[i] <- is.na(errors[i])
-        if (up_to_date[i]) {
-          message(sprintf("\u2705 View %s created.", name))
+      if (views$production_first[i]) {
+        views$error[i] <- create_from_production(views$name[i], views$production_sql[i], tables)
+        if (is.na(views$error[i])) {
+          views$from_production[i] <- TRUE
+          up_to_date[i] <- TRUE
           progress <- TRUE
           next
         }
       }
-      if (!is.na(views$local_sql[i]) && !name %in% relations$name) {
+      if (is_missing[i] && !is.na(views$local_sql[i])) {
         local_error <- execute(views$local_sql[i])
-        if (is.na(local_error)) progress <- TRUE
-        if (is.na(views$production_sql[i])) errors[i] <- local_error
+        if (is.na(local_error)) {
+          views$from_production[i] <- FALSE
+          progress <- TRUE
+        }
+        if (!views$production_first[i]) views$error[i] <- local_error
+      }
+    }
+    if (progress) next
+
+    # No other local definition fits, so production's stands in for one, and the local ones are tried again.
+    # A view that reads another missing one comes last: its own definition can fit once that one is back
+    stand_ins <- which(is_missing & !views$production_first & !is.na(views$production_sql))
+    reads_missing <- vapply(stand_ins, function(i) {
+      others <- setdiff(views$name[is_missing], views$name[i])
+      any(vapply(others, grepl, logical(1), x = views$local_sql[i], fixed = TRUE))
+    }, logical(1))
+    for (i in stand_ins[order(reads_missing)]) {
+      views$error[i] <- create_from_production(views$name[i], views$production_sql[i], tables)
+      if (is.na(views$error[i])) {
+        views$from_production[i] <- TRUE
+        progress <- TRUE
+        break
       }
     }
     if (!progress) break
   }
-  data.frame(name = views$name[open], error = errors[open], stringsAsFactors = FALSE)
+  views
 }
 
 #' Report the views that did not come back as they were, and keep their definitions
 #'
 #' @param con Local DBI connection.
-#' @param views The data frame from `local_view_definitions()`, `add_dropped_views()` and `add_production_view()`.
-#' @param failed The data frame from `restore_local_views()`.
-#' @param misfits Names of views whose local definition failed, so that production was asked for its own.
-#' @return The names of the views in `failed` that do not exist locally any more.
+#' @param views The data frame from `restore_local_views()`.
+#' @return The names of the views that failed and do not exist locally any more.
 #' @noRd
-report_views <- function(con, views, failed, misfits = character()) {
+report_views <- function(con, views) {
   # ---- start ---- #
   relations <- local_relations(con)
   tables <- relations$name[relations$is_table]
-  local_sql <- stats::setNames(views$local_sql, views$name)
 
-  for (i in which(!is.na(views$local_sql) & !views$name %in% failed$name)) {
+  for (i in which(!is.na(views$local_sql) & is.na(views$error))) {
     name <- views$name[i]
-    from_production <- !is.na(views$production_sql[i])
     replaced <- if (name %in% tables) {
       "it is a table on production, so it is one here now."
-    } else if (from_production && name %in% misfits) {
+    } else if (views$from_production[i] && !views$production_first[i]) {
       "its local definition no longer fits, so it has production's now."
     }
     if (!is.null(replaced)) {
       keep_dropped_view(con, name, views$local_sql[i])
       message(sprintf("\u2139\ufe0f View %s: %s The local definition is kept in billomatics_sync.dropped_views.",
                       name, replaced))
-    } else if (views$from_earlier_call[i] && !from_production) {
+    } else if (views$from_earlier_call[i] && !views$from_production[i]) {
       forget_dropped_view(con, name, views$local_sql[i])
       message(sprintf("\u2705 View %s, which an earlier call had lost, is back.", name))
     }
   }
 
-  for (i in seq_len(nrow(failed))) {
-    name <- failed$name[i]
+  failed <- which(!is.na(views$error))
+  for (i in failed) {
+    name <- views$name[i]
     if (name %in% relations$name) {
       is_table <- name %in% tables
       message(sprintf("\u26a0 Production's view %s could not be created here: %s The local %s is kept.",
-                      name, failed$error[i], if (is_table) "table" else "view"))
+                      name, views$error[i], if (is_table) "table" else "view"))
       # Without a record, every call would try it again
       if (is_table) record_local_copy(con, name)
       next
     }
     advice <- ""
-    if (grepl("relation .* does not exist", failed$error[i])) advice <- " Add the missing table to needed_tables."
-    if (!is.na(local_sql[[name]])) {
-      keep_dropped_view(con, name, local_sql[[name]])
+    if (grepl("relation .* does not exist", views$error[i])) advice <- " Add the missing table to needed_tables."
+    if (!is.na(views$local_sql[i])) {
+      keep_dropped_view(con, name, views$local_sql[i])
       advice <- paste(advice, "Its local definition is kept in billomatics_sync.dropped_views, and the next",
                       "download tries it again. Delete it there if you do not need the view.")
     }
-    message(sprintf("\u26a0 View %s could not be created: %s%s", name, failed$error[i], advice))
+    message(sprintf("\u26a0 View %s could not be created: %s%s", name, views$error[i], advice))
   }
-  setdiff(failed$name, relations$name)
+  setdiff(views$name[failed], relations$name)
 }
 
 #' Keep the definition of a local view that cannot be created again
@@ -1729,13 +1774,20 @@ keep_dropped_view <- function(con, name, sql) {
       "definition text NOT NULL, dropped_at timestamptz NOT NULL)"
     ))
   }
-  # The same definition once: a view can be dropped by several calls
-  DBI::dbExecute(con, paste0(
-    "INSERT INTO billomatics_sync.dropped_views (view_name, definition, dropped_at) ",
-    "SELECT v.view_name, v.definition, now() FROM (VALUES (", DBI::dbQuoteString(con, name), ", ",
-    DBI::dbQuoteString(con, sql), ")) AS v (view_name, definition) WHERE NOT EXISTS (",
-    "SELECT 1 FROM billomatics_sync.dropped_views d WHERE d.view_name = v.view_name AND d.definition = v.definition)"
+  # The same definition once, as a view can be dropped by several calls, with the time of the last one:
+  # add_dropped_views() takes the newest definition
+  name_sql <- DBI::dbQuoteString(con, name)
+  definition_sql <- DBI::dbQuoteString(con, sql)
+  kept_before <- DBI::dbExecute(con, paste0(
+    "UPDATE billomatics_sync.dropped_views SET dropped_at = now() WHERE view_name = ", name_sql,
+    " AND definition = ", definition_sql
   ))
+  if (kept_before == 0) {
+    DBI::dbExecute(con, paste0(
+      "INSERT INTO billomatics_sync.dropped_views (view_name, definition, dropped_at) VALUES (", name_sql, ", ",
+      definition_sql, ", now())"
+    ))
+  }
   invisible(NULL)
 }
 
@@ -2358,6 +2410,22 @@ local_copies_to_renew <- function(con, tables) {
   names(states)[states == "old"]
 }
 
+#' Name the tables that something else has created anew since their download
+#'
+#' @param tables Those with the state `"recreated"` in `local_copy_states()` that are kept; can be empty.
+#' @return `invisible(NULL)`; called for its message.
+#' @noRd
+report_recreated_tables <- function(tables) {
+  # ---- start ---- #
+  if (length(tables) > 0) {
+    message(sprintf(paste(
+      "\u2139\ufe0f A script or an older version of Billomatics has created these tables anew since their download;",
+      "they are kept: %s. To download them again, list them in needed_tables with update_local_tables = TRUE."
+    ), paste(tables, collapse = ", ")))
+  }
+  invisible(NULL)
+}
+
 #' Ermittelt Tabellen, die aus der Produktion gezogen werden müssen
 #'
 #' Diese Hilfsfunktion prüft basierend auf dem Parameter `update_local_tables`,
@@ -2396,13 +2464,7 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
   # A script can have built the table anew on purpose, so only the update mode replaces it
   recreated <- names(states)[states == "recreated"]
   if (update_local_tables) copies_to_renew <- c(copies_to_renew, intersect(recreated, tables))
-  recreated <- setdiff(recreated, copies_to_renew)
-  if (length(recreated) > 0) {
-    message(sprintf(paste(
-      "\u2139\ufe0f A script or an older version of Billomatics has created these tables anew since their download;",
-      "they are kept: %s. To download them again, list them in needed_tables with update_local_tables = TRUE."
-    ), paste(recreated, collapse = ", ")))
-  }
+  report_recreated_tables(setdiff(recreated, copies_to_renew))
 
   # Bei update_local_tables = FALSE: Nur fehlende Tabellen laden
   if (!update_local_tables) {
