@@ -455,3 +455,31 @@ test_that("a function that fails to load is counted", {
   expect_match(messages, "1 PostgreSQL functions loaded", all = FALSE)
   expect_match(messages, "1 functions failed to load", all = FALSE)
 })
+
+test_that("a statement that another program holds up is recognised, in English and in German", {
+  expect_true(is_lock_timeout("Failed to prepare query : ERROR:  canceling statement due to lock timeout"))
+  expect_true(is_lock_timeout(
+    "Failed to prepare query : FEHLER:  storniere Anfrage wegen Zeit\u00fcberschreitung einer Sperre"
+  ))
+  expect_true(is_lock_timeout("Failed to fetch row : ERROR:  deadlock detected"))
+  expect_true(is_lock_timeout("Failed to fetch row : FEHLER:  Verklemmung (Deadlock) entdeckt"))
+  expect_true(is_lock_timeout(paste("ERROR: ", table_in_use)))
+
+  expect_false(is_lock_timeout("ERROR:  canceling statement due to statement timeout"))
+  expect_false(is_lock_timeout("FEHLER:  storniere Anfrage wegen Zeit\u00fcberschreitung der Anfrage"))
+  expect_false(is_lock_timeout("ERROR:  relation \"s.deadlock\" does not exist"))
+})
+
+test_that("when_free() tries again until the statement goes through, and passes on every other error", {
+  seen <- new.env()
+  seen$pauses <- 0
+  local_mocked_bindings(pause_for_sync = function() seen$pauses <- seen$pauses + 1)
+  run <- function() if (seen$pauses < 2) stop("ERROR:  canceling statement due to lock timeout") else "done"
+
+  messages <- testthat::capture_messages(expect_identical(when_free("con", run, reason = "Wait."), "done"))
+
+  expect_length(messages, 1)
+  expect_identical(seen$pauses, 2)
+  expect_null(when_free("con", function() NULL))
+  expect_error(when_free("con", function() stop("no such table")), "no such table")
+})

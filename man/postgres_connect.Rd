@@ -100,6 +100,8 @@ tables are downloaded, all local definitions are kept there, so closing R in the
 replaced if it is in \code{needed_tables} and \code{update_local_tables = TRUE}. Otherwise it is kept, with a message.
 \item Only one R session at a time syncs into a local database. While another one does, a call waits, unless all
 its tables are there and \code{update_local_tables = FALSE}.
+\item A call also waits, with a message, while another program has a transaction open that uses what the sync has to
+read or change, for example DBeaver in manual commit mode.
 }
 }
 \examples{
