@@ -16,6 +16,16 @@ sync_both <- function(db, ...) {
   messages
 }
 
+# The messages of such a call that Esc ends
+sync_until_esc <- function(db, ...) {
+  utils::capture.output(messages <- testthat::capture_messages(expect_true(tryCatch({
+    postgres_connect(con = db$con, local_dbname = "postgres", force_interactive = TRUE,
+                     needed_tables = paste0(db$schema, ".", c(...)))
+    FALSE
+  }, interrupt = function(e) TRUE))))
+  messages
+}
+
 rows_of <- function(db, table) DBI::dbGetQuery(db$con, glue::glue("SELECT * FROM {db$schema}.{table}"))
 
 ref_type <- function(db, table) {
@@ -50,6 +60,15 @@ local_older_copies <- function(env = parent.frame()) {
 both_sides <- function(sides, ...) {
   run_sql(sides$production, sides$local, ...)
   run_sql(sides$local$con, sides$local, ...)
+}
+
+# Creates the views of view_rows() and reports them, as postgres_connect() does; gives their final state
+restore_and_report <- function(db, views, wait = TRUE) {
+  state <- new.env()
+  state$views <- views
+  restore_local_views(db$con, state, wait = wait)
+  report_views(db$con, state$views)
+  state$views
 }
 
 test_that("the older tables under a needed view are renewed with it", {
@@ -798,7 +817,8 @@ test_that("a local definition is kept when the sync drops production's version o
   views <- add_production_view(views, paste0(s, ".y"), statement("y", "7 AS id"), first = FALSE)
   views <- add_production_view(views, paste0(s, ".x"), statement("x", glue::glue("id FROM {s}.y")), first = TRUE)
 
-  messages <- testthat::capture_messages(report_views(db$con, restore_local_views(db$con, views)))
+
+  messages <- testthat::capture_messages(restore_and_report(db, views))
 
   expect_identical(rows_of(db, "v")$id, 7L)
   expect_match(messages, "v: its local definition no longer fits", all = FALSE)
@@ -993,4 +1013,137 @@ test_that("a call leaves the lock_timeout of the connection as it was", {
   sync_both(sides$local, "leads")
   expect_error(sync_both(sides$local, "not_there"))
   expect_identical(limit(), "7s")
+})
+
+test_that("Esc in a wait after production's view was created keeps the user's own definition", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 2 AS production FROM {s}.leads")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'",
+          "CREATE VIEW {s}.unrelated AS SELECT id FROM {s}.calls")
+  other <- local_open_change(sides$local, "SELECT 1")
+  found <- production_view_definitions
+  waits <- new.env()
+  waits$n <- 0
+  local_mocked_bindings(
+    production_view_definitions = function(...) {
+      run_sql(other, sides$local, "CREATE OR REPLACE VIEW {s}.unrelated AS SELECT id FROM {s}.calls WHERE id > 0")
+      found(...)
+    },
+    pause_for_sync = function() {
+      waits$n <- waits$n + 1
+      if (waits$n == 1) rlang::interrupt()
+      DBI::dbRollback(other)
+    }
+  )
+
+  messages <- sync_until_esc(sides$local, "leads")
+
+  expect_match(messages, "mine: its local definition no longer fits, so it has production's now", all = FALSE)
+  expect_identical(rows_of(sides$local, "mine")$production, 2L)
+  expect_match(dropped_definitions(sides$local, "mine"), "payload ~~ '%a%'", fixed = TRUE)
+})
+
+test_that("a view waits for a table that another program has locked, and comes back as it was", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 2 AS production FROM {s}.leads")
+  run_sql(sides$local$con, sides$local,
+          "CREATE VIEW {s}.mine AS SELECT l.id, 1 AS own FROM {s}.leads l JOIN {s}.calls c ON l.id = c.id")
+  other <- local_open_change(sides$local, "SELECT 1")
+  append <- append_table_file
+  local_mocked_bindings(
+    # By then, the sync has dropped the view
+    append_table_file = function(...) {
+      run_sql(other, sides$local, "LOCK TABLE {s}.calls IN ACCESS EXCLUSIVE MODE")
+      append(...)
+    },
+    pause_for_sync = function() DBI::dbCommit(other)
+  )
+
+  messages <- sync_both(sides$local, "leads")
+
+  expect_match(messages, "Another program is using \\S+\\.calls", all = FALSE)
+  expect_false(any(grepl("mine", messages)))
+  expect_identical(rows_of(sides$local, "mine")$own, 1L)
+  expect_identical(dropped_definitions(sides$local, "mine"), character())
+})
+
+test_that("a call does not wait again after Esc in the wait for a view, and the next call brings it back", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT c.id FROM {s}.leads l, {s}.calls c",
+          "CREATE VIEW {s}.other AS SELECT id FROM {s}.leads")
+  other <- local_open_change(sides$local, "SELECT 1")
+  waits <- new.env()
+  waits$n <- 0
+  local({
+    append <- append_table_file
+    local_mocked_bindings(
+      append_table_file = function(...) {
+        run_sql(other, sides$local, "LOCK TABLE {s}.calls IN ACCESS EXCLUSIVE MODE")
+        append(...)
+      },
+      pause_for_sync = function() {
+        waits$n <- waits$n + 1
+        rlang::interrupt()
+      }
+    )
+    messages <- sync_until_esc(sides$local, "leads")
+    expect_match(messages, "mine could not be created: .*the next call tries it again", all = FALSE)
+  })
+
+  expect_identical(waits$n, 1)
+  expect_identical(local_views(sides$local), "other")
+  DBI::dbRollback(other)
+  expect_match(sync_both(sides$local, "leads"), "mine, which an earlier call had lost, is back", all = FALSE)
+  expect_identical(local_views(sides$local), c("mine", "other"))
+  expect_identical(dropped_definitions(sides$local, "mine"), character())
+})
+
+test_that("production's version does not stand in for a view that another program holds up", {
+  db <- local_test_schema()
+  s <- db$schema
+  run_sql(db$con, db, "CREATE TABLE {s}.t AS SELECT 1 AS id")
+  statement <- function(view, query) glue::glue("CREATE OR REPLACE VIEW \"{s}\".\"{view}\" AS SELECT {query}")
+  views <- view_rows(paste0(s, c(".base_v", ".top_v")),
+                     c(statement("base_v", glue::glue("id, 1 AS own FROM {s}.t")),
+                       statement("top_v", glue::glue("own FROM {s}.base_v"))))
+  views <- keep_local_definitions(db$con, views)
+  for (view in c("base_v", "top_v")) {
+    views <- add_production_view(views, paste0(s, ".", view), statement(view, "2 AS production"), first = FALSE)
+  }
+  other <- local_open_change(db, "LOCK TABLE {s}.t IN ACCESS EXCLUSIVE MODE")
+  set_lock_timeout(db$con, "200ms")
+
+  messages <- testthat::capture_messages(restore_and_report(db, views, wait = FALSE))
+  expect_identical(local_views(db), character())
+  expect_match(messages, "base_v could not be created: .*lock timeout.*the next call tries it again", all = FALSE)
+
+  local_mocked_bindings(pause_for_sync = function() DBI::dbCommit(other))
+  quietly(restore_and_report(db, views))
+  expect_identical(rows_of(db, "top_v")$own, 1L)
+  expect_identical(dropped_definitions(db, "base_v"), character())
+})
+
+test_that("a view that another program creates while the sync waits is not replaced", {
+  db <- local_test_schema()
+  s <- db$schema
+  name <- paste0(s, ".mine")
+  before <- glue::glue("CREATE OR REPLACE VIEW \"{s}\".\"mine\" AS SELECT 1 AS version")
+  views <- keep_local_definitions(db$con, view_rows(name, before))
+  other <- local_open_change(db, "CREATE VIEW {s}.mine AS SELECT 2 AS version")
+  set_lock_timeout(db$con, "200ms")
+  local_mocked_bindings(pause_for_sync = function() DBI::dbCommit(other))
+
+  messages <- testthat::capture_messages(views <- restore_and_report(db, views))
+
+  expect_identical(rows_of(db, "mine")$version, 2L)
+  expect_match(messages, "mine: another program has created it anew .* is kept in", all = FALSE)
+  expect_identical(dropped_definitions(db, "mine"), as.character(before))
+
+  # The other definition is kept too when the sync drops the view once more
+  run_sql(db$con, db, "DROP VIEW {s}.mine")
+  after <- glue::glue("CREATE OR REPLACE VIEW \"{s}\".\"mine\" AS SELECT 2 AS version")
+  keep_dropped_view(db$con, name, after)
+  quietly(restore_and_report(db, views))
+  expect_identical(rows_of(db, "mine")$version, 2L)
+  expect_identical(dropped_definitions(db, "mine"), as.character(before))
 })

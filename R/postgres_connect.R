@@ -246,15 +246,19 @@ postgres_connect <- function(postgres_keys = NULL,
       if (nrow(views) > 0 && verbose) {
         message(sprintf("\U0001f4be %d View(s) gesichert: %s", nrow(views), paste(views$name, collapse = ", ")))
       }
+      # In an environment, so that what restore_local_views() has done is known also when Esc ends it
+      state <- new.env()
       # When R is closed or the local connection breaks, nothing below runs any more: the next call then
       # brings the views back from the definitions kept here. report_views() removes those not needed
-      views <- keep_local_definitions(con, views)
+      state$views <- keep_local_definitions(con, views)
       # Esc or an error ends the call early: the views dropped until then come back, or are reported.
       # try(), so that the first error is the one the user sees. suspendInterrupts(), here and below: Esc
-      # waits until the views are created and reported
+      # waits until the views are created and reported. After Esc, no view waits for another program again
       views_done <- FALSE
-      on.exit(suspendInterrupts(if (!views_done) try(report_views(con, restore_local_views(con, views)))),
-              add = TRUE, after = FALSE)
+      on.exit(suspendInterrupts(if (!views_done) try({
+        restore_local_views(con, state, wait = FALSE)
+        report_views(con, state$views)
+      })), add = TRUE, after = FALSE)
 
       queue <- tables_to_pull
       pulled_names <- character()
@@ -301,16 +305,16 @@ postgres_connect <- function(postgres_keys = NULL,
           } else {
             # The view is created after the last table; the older copies that it reads are renewed before.
             # Only the update mode prefers production's definition to a local one that fits
-            views <- add_production_view(views, table_name, pulled$view_sql, first = update_local_tables)
+            state$views <- add_production_view(state$views, table_name, pulled$view_sql, first = update_local_tables)
             view_tables[[table_name]] <- pulled$view_tables
             queue <- c(queue, setdiff(local_copies_to_renew(con, pulled$view_tables), c(queue, pulled_names)))
           }
         }
 
-        suspendInterrupts(views <- restore_local_views(con, views))
+        suspendInterrupts(restore_local_views(con, state))
         # A local definition can fail once a column has its production type, e.g. a cast to text that
         # PostgreSQL had dropped because the local column was text. Production's definition fits.
-        lost <- setdiff(views$name[!is.na(views$error)], pulled_names)
+        lost <- setdiff(state$views$name[!is.na(state$views$error)], pulled_names)
         if (length(lost) == 0) break
         queue <- intersect(lost, needed_tables)
         # A needed view can read one that is not in needed_tables, so production is asked for those too
@@ -319,13 +323,13 @@ postgres_connect <- function(postgres_keys = NULL,
           pulled_names <- c(pulled_names, unlisted)
           found <- production_view_definitions(unlisted, ssh_key_path, results)
           for (i in seq_len(nrow(found))) {
-            views <- add_production_view(views, found$name[i], found$sql[i], first = FALSE)
+            state$views <- add_production_view(state$views, found$name[i], found$sql[i], first = FALSE)
           }
         }
       }
       suspendInterrupts({
         views_done <- TRUE
-        missing_views <- intersect(report_views(con, views), needed_tables)
+        missing_views <- intersect(report_views(con, state$views), needed_tables)
       })
       # A needed view can fail because a table under it is not the copy that the sync made
       under_missing <- unlist(view_tables[missing_views])
@@ -342,7 +346,7 @@ postgres_connect <- function(postgres_keys = NULL,
       # A script must not go on with a missing or stale table, nor without a view it needs. In the default
       # mode a view only has to be there, so one that production does not have is fine once it is back
       failed_tables <- setdiff(failed_tables, missing_views)
-      if (!update_local_tables) failed_tables <- setdiff(failed_tables, views$name[is.na(views$error)])
+      if (!update_local_tables) failed_tables <- setdiff(failed_tables, state$views$name[is.na(state$views$error)])
       if (length(failed_tables) + length(missing_views) > 0) {
         if (con_created_here) {
           end_local_sync(con, con_to_return, timeout_before)
@@ -379,10 +383,15 @@ postgres_connect <- function(postgres_keys = NULL,
         )
       }
 
-      # Views that an earlier call dropped before R was closed: their tables can all be there by now
-      lost_views <- add_dropped_views(con, view_rows(character()))
-      if (nrow(lost_views) > 0) {
-        suspendInterrupts(report_views(con, restore_local_views(con, lost_views), production_asked = FALSE))
+      # Views that an earlier call dropped before R was closed: their tables can all be there by now. This call
+      # may not need them, so it does not wait for another program; the next one tries again
+      state <- new.env()
+      state$views <- add_dropped_views(con, view_rows(character()))
+      if (nrow(state$views) > 0) {
+        suspendInterrupts({
+          restore_local_views(con, state, wait = FALSE)
+          report_views(con, state$views, production_asked = FALSE)
+        })
       }
     }
 
@@ -1645,15 +1654,16 @@ local_relations <- function(con) {
 #' @param local_sql The statement that creates each view as it was locally, or `NA`.
 #' @param from_earlier_call `TRUE` for views that an earlier call could not create again.
 #' @return A data frame with these three columns; newly_kept, which `keep_local_definitions()` sets;
-#'   production_sql and production_first, which `add_production_view()` sets; and from_production, created_sql and
-#'   error, which `restore_local_views()` sets.
+#'   production_sql and production_first, which `add_production_view()` sets; and is_own, from_production,
+#'   created_sql and error, which `restore_local_views()` sets.
 #' @noRd
 view_rows <- function(name, local_sql = rep(NA_character_, length(name)), from_earlier_call = FALSE) {
   # ---- start ---- #
   n <- length(name)
   data.frame(name = name, local_sql = local_sql, from_earlier_call = rep(from_earlier_call, n),
              newly_kept = rep(FALSE, n), production_sql = rep(NA_character_, n), production_first = rep(FALSE, n),
-             from_production = rep(FALSE, n), created_sql = rep(NA_character_, n), error = rep(NA_character_, n),
+             is_own = rep(!from_earlier_call, n), from_production = rep(FALSE, n),
+             created_sql = rep(NA_character_, n), error = rep(NA_character_, n),
              stringsAsFactors = FALSE)
 }
 
@@ -1707,7 +1717,8 @@ add_dropped_views <- function(con, views, from_earlier_call = TRUE) {
       forget_dropped_view(con, views$name[row], views$created_sql[row])
       next
     }
-    if (views$newly_kept[row]) forget_dropped_view(con, views$name[row], views$local_sql[row])
+    # Somebody has changed the view. Its definition before is only needed if the view did not have it any more
+    if (views$newly_kept[row] && views$is_own[row]) forget_dropped_view(con, views$name[row], views$local_sql[row])
     views[row, c("local_sql", "from_earlier_call", "newly_kept")] <- list(dropped$definition[i], FALSE, FALSE)
   }
   is_new <- is.na(known)
@@ -1782,17 +1793,23 @@ add_production_view <- function(views, name, sql, first) {
 #'
 #' A view comes back with its local definition; production's stands in when that no longer fits. With
 #' production_first it is the other way round, also for a view that exists. A local table with the name of a
-#' production view is replaced by the view, and stays when the view cannot be created. A view that another program
-#' holds up counts as failed after the `lock_timeout` of the sync, as the callers suspend Esc.
+#' production view is replaced by the view, and stays when the view cannot be created. A view or table that
+#' exists and that another program holds up counts as failed after the `lock_timeout` of the sync.
 #'
 #' @param con Local DBI connection.
-#' @param views The data frame of `view_rows()`.
-#' @return `views` with from_production, `TRUE` for a view that has production's definition; created_sql, the
-#'   statement that would create that one again; and error, `NA` for a view that is as it should be. One whose
-#'   production definition had to go first and failed has an error and can still exist as it was.
+#' @param state An environment with `views`, the data frame of `view_rows()`.
+#' @param wait `TRUE` goes on, with a message, until no other program holds up a missing view any more; `FALSE`
+#'   counts such a view as failed too. Either way, production's definition does not stand in for it.
+#' @return `invisible(NULL)`. `state$views` then has is_own, `TRUE` for a view that has its local definition;
+#'   from_production, `TRUE` for one that has production's; created_sql, the statement that would create that one
+#'   again; and error, `NA` for a view that is as it should be. One whose production definition had to go first
+#'   and failed has an error and can still exist as it was. When Esc or an error ends the function, `state$views`
+#'   says what was done until then.
 #' @noRd
-restore_local_views <- function(con, views) {
+restore_local_views <- function(con, state, wait = TRUE) {
   # ---- start ---- #
+  views <- state$views
+  on.exit(state$views <- views)
   error_of <- function(code) {
     tryCatch({
       force(code)
@@ -1809,14 +1826,13 @@ restore_local_views <- function(con, views) {
     if (is.na(error)) message(sprintf("\u2705 View %s created.", name))
     error
   }
-  note_production <- function(views, i) {
-    views$from_production[i] <- TRUE
+  local_sql_of <- function(name) {
     local_views <- local_view_definitions(con)
-    views$created_sql[i] <- local_views$local_sql[match(views$name[i], local_views$name)]
-    views
+    local_views$local_sql[match(name, local_views$name)]
   }
   views$error <- rep(NA_character_, nrow(views))
   has_production <- character()
+  told <- FALSE
 
   # A view can fail because one that it reads is not back yet, so it goes on as long as one more succeeds
   repeat {
@@ -1824,47 +1840,65 @@ restore_local_views <- function(con, views) {
     relations <- local_relations(con)
     tables <- relations$name[relations$is_table]
     is_missing <- !views$name %in% relations$name
+    views$is_own[is_missing] <- FALSE
+    # Another program can have created a view that failed before
+    views$error[!is_missing & !views$production_first] <- NA_character_
     open <- which((views$production_first & !views$name %in% has_production) | is_missing)
     progress <- FALSE
+    held_up <- FALSE
     for (i in open) {
       if (views$production_first[i]) {
         views$error[i] <- create_from_production(views$name[i], views$production_sql[i], tables)
         if (is.na(views$error[i])) {
-          views <- note_production(views, i)
+          # Noted first: the query below can wait for another program, and Esc can end it there
+          views[i, c("is_own", "from_production")] <- list(FALSE, TRUE)
+          views$created_sql[i] <- local_sql_of(views$name[i])
           has_production <- c(has_production, views$name[i])
           progress <- TRUE
           next
+        }
+        if (is_missing[i] && is_lock_timeout(views$error[i])) {
+          held_up <- TRUE
+          if (wait) next
         }
       }
       if (is_missing[i] && !is.na(views$local_sql[i])) {
         local_error <- error_of(DBI::dbExecute(con, views$local_sql[i]))
         if (is.na(local_error)) {
-          views$from_production[i] <- FALSE
+          views[i, c("is_own", "from_production")] <- list(TRUE, FALSE)
           progress <- TRUE
         }
+        if (is_lock_timeout(local_error)) held_up <- TRUE
         if (!views$production_first[i]) views$error[i] <- local_error
       }
     }
-    if (progress) next
 
     # No other local definition fits, so production's stands in for one, and the local ones are tried again.
+    # Not while another program holds up a view: its own definition can still fit, and those that read it too.
     # A view that reads another missing one comes last: its own definition can fit once that one is back
-    stand_ins <- which(is_missing & !views$production_first & !is.na(views$production_sql))
-    reads_missing <- vapply(stand_ins, function(i) {
-      others <- setdiff(views$name[is_missing], views$name[i])
-      any(vapply(others, grepl, logical(1), x = views$local_sql[i], fixed = TRUE))
-    }, logical(1))
-    for (i in stand_ins[order(reads_missing)]) {
-      views$error[i] <- create_from_production(views$name[i], views$production_sql[i], tables)
-      if (is.na(views$error[i])) {
-        views <- note_production(views, i)
-        progress <- TRUE
-        break
+    if (!progress && !held_up) {
+      stand_ins <- which(is_missing & !views$production_first & !is.na(views$production_sql))
+      reads_missing <- vapply(stand_ins, function(i) {
+        others <- setdiff(views$name[is_missing], views$name[i])
+        any(vapply(others, grepl, logical(1), x = views$local_sql[i], fixed = TRUE))
+      }, logical(1))
+      for (i in stand_ins[order(reads_missing)]) {
+        views$error[i] <- create_from_production(views$name[i], views$production_sql[i], tables)
+        if (is.na(views$error[i])) {
+          views$from_production[i] <- TRUE
+          views$created_sql[i] <- local_sql_of(views$name[i])
+          progress <- TRUE
+          break
+        }
+        held_up <- is_lock_timeout(views$error[i])
+        if (held_up) break
       }
     }
-    if (!progress) break
+    if (progress) next
+    if (!held_up || !wait) break
+    told <- wait_for_others(con, told)
   }
-  views
+  invisible(NULL)
 }
 
 #' Set how long a statement waits for a lock
@@ -1883,21 +1917,20 @@ set_lock_timeout <- function(con, limit) {
 #' Report the views that did not come back as they were, and keep only their definitions
 #'
 #' @param con Local DBI connection.
-#' @param views The data frame from `restore_local_views()`.
+#' @param views The data frame that `restore_local_views()` has left in its `state`.
 #' @param production_asked `FALSE` when the call has not looked for production's definitions; the message then
 #'   says how to get one.
 #' @return The names of the views that failed and do not exist locally any more.
 #' @noRd
 report_views <- function(con, views, production_asked = TRUE) {
   # ---- start ---- #
-  force(views) # The caller can pass restore_local_views() itself, which has to run first
   relations <- local_relations(con)
   tables <- relations$name[relations$is_table]
 
   # A view that is there with its local definition has it itself. One that got production's on purpose keeps
   # its local definition only if an earlier call had kept it
   is_view <- views$name %in% setdiff(relations$name, tables)
-  not_needed <- is_view & (!views$from_production | (views$production_first & views$newly_kept))
+  not_needed <- is_view & (views$is_own | (views$from_production & views$production_first & views$newly_kept))
   for (i in which(!is.na(views$local_sql) & not_needed)) forget_dropped_view(con, views$name[i], views$local_sql[i])
 
   for (i in which(!is.na(views$local_sql) & is.na(views$error))) {
@@ -1907,6 +1940,8 @@ report_views <- function(con, views, production_asked = TRUE) {
       "it is a table on production, so it is one here now."
     } else if (views$from_production[i] && !views$production_first[i]) {
       "its local definition no longer fits, so it has production's now."
+    } else if (!views$from_production[i] && !views$is_own[i]) {
+      "another program has created it anew while the sync ran."
     }
     if (!is.null(replaced)) {
       keep_dropped_view(con, name, views$local_sql[i], try_again = !is_table)
@@ -2583,10 +2618,24 @@ when_free <- function(con, run, reason = used_by_others(con)) {
       NULL
     })
     if (!is.null(result)) return(invisible(result[[1]]))
-    if (!told) rlang::inform(paste("\u23f3", reason), class = "billomatics_waiting")
-    told <- TRUE
-    allowInterrupts(pause_for_sync())
+    told <- wait_for_others(con, told, reason)
   }
+}
+
+#' Tell the user once that another program holds up the sync, and pause
+#'
+#' Esc works in the pause, also inside of `suspendInterrupts()`.
+#'
+#' @param con Local DBI connection.
+#' @param told `TRUE` when the user has seen the message.
+#' @param reason The message; by default, it names what the other programs use.
+#' @return `TRUE`, the value of `told` for the next pause.
+#' @noRd
+wait_for_others <- function(con, told, reason = used_by_others(con)) {
+  # ---- start ---- #
+  if (!told) rlang::inform(paste("\u23f3", reason), class = "billomatics_waiting")
+  allowInterrupts(pause_for_sync())
+  TRUE
 }
 
 #' Run one statement with `when_free()`
