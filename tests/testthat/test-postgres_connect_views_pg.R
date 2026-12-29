@@ -479,3 +479,115 @@ test_that("a view that is lost again after a table had its name gets another try
   expect_true(tried_again())
   expect_length(dropped_definitions(db, "mine"), 1)
 })
+
+# A second connection to the test server, which stands for another R session
+local_other_session <- function(env = parent.frame()) {
+  other <- DBI::dbConnect(RPostgres::Postgres(), host = "localhost", user = "postgres", dbname = "postgres",
+                          port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")))
+  withr::defer(DBI::dbDisconnect(other), envir = env)
+  other
+}
+
+test_that("a call waits for the sync of another R session and uses its copy", {
+  sides <- local_older_copies()
+  other <- local_other_session()
+  leads <- paste0(sides$local$schema, ".leads")
+  expect_true(try_sync_lock(other))
+  waits <- new.env()
+  waits$n <- 0
+  local_mocked_bindings(pause_for_sync = function() {
+    waits$n <- waits$n + 1
+    if (waits$n < 2) return(NULL)
+    postgres_pull_production_tables(leads, local_con = other, load_functions_to_db = FALSE)
+    free_sync_lock(other)
+  })
+
+  messages <- sync_both(sides$local, "leads")
+
+  expect_identical(waits$n, 2)
+  expect_match(messages, "Another R session is syncing", all = FALSE)
+  expect_match(messages, "Kein Download", all = FALSE)
+  expect_identical(rows_of(sides$local, "leads")$id, 1L)
+  # The next call finds the lock free
+  expect_true(try_sync_lock(other))
+})
+
+test_that("a call that needs no download does not wait, and leaves the definitions of the running sync", {
+  sides <- local_older_copies()
+  sync_both(sides$local, "calls")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads")
+  other <- local_other_session()
+  expect_true(try_sync_lock(other))
+  keep_local_definitions(other, local_view_definitions(other))
+  local_mocked_bindings(pause_for_sync = function() stop("The call waits"))
+
+  expect_match(sync_both(sides$local, "calls"), "Kein Download", all = FALSE)
+
+  expect_length(dropped_definitions(sides$local, "mine"), 1)
+  expect_error(sync_both(sides$local, "leads"), "The call waits")
+})
+
+test_that("the lock is free after a call, after an error and after Esc, also with a pool of one connection", {
+  sides <- local_older_copies()
+  other <- local_other_session()
+  pool <- local_test_pool(max_size = 1)
+  is_free <- function() {
+    free <- try_sync_lock(other)
+    free_sync_lock(other)
+    free
+  }
+  connect <- function(con, ...) {
+    quietly(postgres_connect(con = con, local_dbname = "postgres", force_interactive = TRUE,
+                             needed_tables = paste0(sides$local$schema, ".", c(...))))
+  }
+
+  for (con in list(sides$local$con, pool)) {
+    mark_older_copies(sides$local, "leads")
+    local({
+      local_mocked_bindings(download_table_via_ssh = function(...) FALSE)
+      expect_error(connect(con, "leads"), "could not be downloaded")
+    })
+    expect_true(is_free())
+    local({
+      local_mocked_bindings(download_table_via_ssh = function(...) stop_interrupted())
+      expect_true(is_interrupted(connect(con, "leads")))
+    })
+    expect_true(is_free())
+    expect_identical(connect(con, "leads"), con)
+    expect_true(is_free())
+    # The pool has its connection back
+    expect_identical(DBI::dbGetQuery(con, "SELECT 1 AS n")$n, 1L)
+  }
+})
+
+test_that("a pool that the call has made itself is closed without a warning after a failed download", {
+  sides <- local_older_copies()
+  pool <- pool::dbPool(RPostgres::Postgres(), host = "localhost", user = "postgres", dbname = "postgres",
+                       port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")))
+  local_mocked_bindings(connect_with_retry = function(...) list(connection = pool, local_pw = "password"),
+                        download_table_via_ssh = function(...) FALSE)
+
+  expect_no_warning(expect_error(
+    quietly(postgres_connect(local_dbname = "postgres", local_pw = "password", force_interactive = TRUE,
+                             needed_tables = paste0(sides$local$schema, ".leads"))),
+    "could not be downloaded"
+  ))
+
+  expect_false(pool$valid)
+})
+
+test_that("a lost view comes back with a call that needs no download", {
+  sides <- local_older_copies()
+  sync_both(sides$local, "leads", "calls")
+  # As a sync leaves them when R is closed after its last table
+  view <- paste0(sides$local$schema, ".mine")
+  keep_dropped_view(sides$local$con, view, sprintf("CREATE OR REPLACE VIEW %s AS SELECT 7 AS own", view))
+
+  messages <- sync_both(sides$local, "leads")
+
+  expect_match(messages, "Kein Download", all = FALSE)
+  expect_match(messages, "mine, which an earlier call had lost, is back", all = FALSE)
+  expect_identical(rows_of(sides$local, "mine")$own, 7L)
+  expect_identical(dropped_definitions(sides$local, "mine"), character())
+  expect_false(any(grepl("mine", sync_both(sides$local, "leads"))))
+})

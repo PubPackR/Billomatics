@@ -242,6 +242,7 @@ mock_sync <- function(env, database = "studyflix_local", tables_to_pull = charac
     },
     postgres_restart_identities = function(...) NULL,
     create_local_copy_records = function(...) NULL,
+    try_sync_lock = function(...) TRUE,
     has_dropped_views = function(...) FALSE,
     .env = env
   )

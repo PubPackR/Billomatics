@@ -94,10 +94,12 @@ updating:
 \item Missing or outdated tables will be automatically synchronized from the production environment.
 \item Replacing a table drops the local views that read it; they are created again at the end. A view whose local
 definition no longer fits gets production's one. The definition of a view that cannot be created again is
-kept in the local table \code{billomatics_sync.dropped_views}, and the next download tries it once more. While
+kept in the local table \code{billomatics_sync.dropped_views}, and the next call tries it once more. While
 tables are downloaded, all local definitions are kept there, so closing R in the meantime loses no view.
 \item A local table that something else has created, such as a script or an older version of this package, is
 replaced if it is in \code{needed_tables} and \code{update_local_tables = TRUE}. Otherwise it is kept, with a message.
+\item Only one R session at a time syncs into a local database. While another one does, a call waits, unless all
+its tables are there and \code{update_local_tables = FALSE}.
 }
 }
 \examples{

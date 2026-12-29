@@ -51,10 +51,12 @@
 #' - Missing or outdated tables will be automatically synchronized from the production environment.
 #' - Replacing a table drops the local views that read it; they are created again at the end. A view whose local
 #'   definition no longer fits gets production's one. The definition of a view that cannot be created again is
-#'   kept in the local table `billomatics_sync.dropped_views`, and the next download tries it once more. While
+#'   kept in the local table `billomatics_sync.dropped_views`, and the next call tries it once more. While
 #'   tables are downloaded, all local definitions are kept there, so closing R in the meantime loses no view.
 #' - A local table that something else has created, such as a script or an older version of this package, is
 #'   replaced if it is in `needed_tables` and `update_local_tables = TRUE`. Otherwise it is kept, with a message.
+#' - Only one R session at a time syncs into a local database. While another one does, a call waits, unless all
+#'   its tables are there and `update_local_tables = FALSE`.
 #'
 #' @examples
 #' \dontrun{
@@ -165,6 +167,22 @@ postgres_connect <- function(postgres_keys = NULL,
       ), connected_database, local_dbname), call. = FALSE)
     }
 
+    # Two syncs at once would write into each other's tables and remove each other's kept view definitions.
+    # The connection that runs the whole sync holds the lock, so PostgreSQL frees it when R is closed.
+    # Everything that has to run before the lock is free needs on.exit(after = FALSE)
+    con_to_return <- con
+    if (inherits(con, "Pool")) con <- pool::poolCheckout(con)
+    on.exit(suspendInterrupts(end_local_sync(con, con_to_return)), add = TRUE)
+    if (!try_sync_lock(con)) {
+      # Not the time of a long download for a script that has all its tables
+      if (!update_local_tables &&
+            length(suppressMessages(postgres_get_tables_to_pull(needed_tables, con, FALSE))) == 0) {
+        message("\u2705 Alle Tabellen bereits lokal vorhanden. Kein Download n\u00f6tig.")
+        return(con_to_return)
+      }
+      wait_for_sync_lock(con)
+    }
+
     # Before anything is downloaded or built: the tables that are there now are older copies
     create_local_copy_records(con)
 
@@ -214,14 +232,15 @@ postgres_connect <- function(postgres_keys = NULL,
       if (nrow(views) > 0 && verbose) {
         message(sprintf("\U0001f4be %d View(s) gesichert: %s", nrow(views), paste(views$name, collapse = ", ")))
       }
-      # When R is closed or the local connection breaks, nothing below runs any more: the next download then
+      # When R is closed or the local connection breaks, nothing below runs any more: the next call then
       # brings the views back from the definitions kept here. report_views() removes those not needed
       views <- keep_local_definitions(con, views)
       # Esc or an error ends the call early: the views dropped until then come back, or are reported.
       # try(), so that the first error is the one the user sees. suspendInterrupts(), here and below: Esc
       # waits until the views are created and reported
       views_done <- FALSE
-      on.exit(suspendInterrupts(if (!views_done) try(report_views(con, restore_local_views(con, views)))), add = TRUE)
+      on.exit(suspendInterrupts(if (!views_done) try(report_views(con, restore_local_views(con, views)))),
+              add = TRUE, after = FALSE)
 
       queue <- tables_to_pull
       pulled_names <- character()
@@ -311,7 +330,10 @@ postgres_connect <- function(postgres_keys = NULL,
       failed_tables <- setdiff(failed_tables, missing_views)
       if (!update_local_tables) failed_tables <- setdiff(failed_tables, views$name[is.na(views$error)])
       if (length(failed_tables) + length(missing_views) > 0) {
-        if (con_created_here) pool::poolClose(con)
+        if (con_created_here) {
+          end_local_sync(con, con_to_return)
+          pool::poolClose(con_to_return)
+        }
         stop(
           if (length(failed_tables) > 0) {
             sprintf("%d table(s) could not be downloaded: %s. ", length(failed_tables),
@@ -342,11 +364,14 @@ postgres_connect <- function(postgres_keys = NULL,
           verbose = verbose
         )
       }
+
+      # Views that an earlier call dropped before R was closed: their tables can all be there by now
+      lost_views <- add_dropped_views(con, view_rows(character()))
+      if (nrow(lost_views) > 0) suspendInterrupts(report_views(con, restore_local_views(con, lost_views)))
     }
 
+    return(con_to_return)
   }
-
-  return(con)
 }
 
 ################################################################################-
@@ -1784,7 +1809,7 @@ report_views <- function(con, views) {
     if (!is.na(views$local_sql[i])) {
       keep_dropped_view(con, name, views$local_sql[i])
       advice <- paste(advice, "Its local definition is kept in billomatics_sync.dropped_views, and the next",
-                      "download tries it again. Delete it there if you do not need the view.")
+                      "call tries it again. Delete it there if you do not need the view.")
     }
     message(sprintf("\u26a0 View %s could not be created: %s%s", name, views$error[i], advice))
   }
@@ -1799,7 +1824,7 @@ report_views <- function(con, views) {
 #' @param name The view, `"schema.view"`.
 #' @param sql The statement that created it.
 #' @param try_again `FALSE` when the definition is only kept for the user to look up, because a production
-#'   table has the view's name now; `TRUE` when the next downloads try to create the view again.
+#'   table has the view's name now; `TRUE` when the next calls try to create the view again.
 #' @return `TRUE` when the definition was not kept before, otherwise `FALSE`, invisibly.
 #' @noRd
 keep_dropped_view <- function(con, name, sql, try_again = TRUE) {
@@ -2342,6 +2367,70 @@ parse_column_data_types <- function(raw_output_string) {
   }))
 
   return(parsed)
+}
+
+# The PostgreSQL advisory lock of the sync: a number that nothing else uses in the local database
+local_sync_lock <- 909209L
+
+#' Take the lock of the sync if no other R session has it
+#'
+#' @param con Local DBI connection, not a pool: the lock belongs to the connection.
+#' @return `TRUE` when the connection has the lock now, otherwise `FALSE`.
+#' @noRd
+try_sync_lock <- function(con) {
+  # ---- start ---- #
+  DBI::dbGetQuery(con, sprintf("SELECT pg_try_advisory_lock(%d) AS locked", local_sync_lock))$locked
+}
+
+#' Wait until the sync of another R session has ended, and take its lock
+#'
+#' @param con Local DBI connection, not a pool.
+#' @return `invisible(NULL)`; called for its effect.
+#' @noRd
+wait_for_sync_lock <- function(con) {
+  # ---- start ---- #
+  message("\u23f3 Another R session is syncing tables into the local database. ",
+          "This call goes on when that one is done; Esc stops the wait.")
+  # Not pg_advisory_lock(), which Esc cannot stop
+  while (!try_sync_lock(con)) pause_for_sync()
+  invisible(NULL)
+}
+
+#' The pause between two tries to take the lock of the sync
+#'
+#' @return `NULL`, invisibly.
+#' @noRd
+pause_for_sync <- function() {
+  # ---- start ---- #
+  Sys.sleep(1)
+}
+
+#' Free the lock of the sync
+#'
+#' @param con Local DBI connection, not a pool.
+#' @return `invisible(NULL)`; called for its effect. Does nothing when the connection does not have the lock.
+#' @noRd
+free_sync_lock <- function(con) {
+  # ---- start ---- #
+  DBI::dbGetQuery(con, sprintf(paste(
+    "SELECT pg_advisory_unlock(%1$d) FROM pg_catalog.pg_locks",
+    "WHERE locktype = 'advisory' AND classid = 0 AND objid = %1$d AND objsubid = 1 AND pid = pg_backend_pid()"
+  ), local_sync_lock))
+  invisible(NULL)
+}
+
+#' End a sync: free its lock and give its connection back to the pool
+#'
+#' @param con The connection that ran the sync.
+#' @param con_to_return The pool that it comes from; the connection itself when `postgres_connect()` got no pool.
+#' @return `invisible(NULL)`; called for its effect. A second call for the same sync does nothing.
+#' @noRd
+end_local_sync <- function(con, con_to_return) {
+  # ---- start ---- #
+  # try(): a broken connection has no lock any more, and the user has to see the first error, not this one
+  try(free_sync_lock(con), silent = TRUE)
+  if (inherits(con_to_return, "Pool")) try(pool::poolReturn(con), silent = TRUE)
+  invisible(NULL)
 }
 
 # The version of the way the sync copies a table. Raise it when a change makes the copies that already
