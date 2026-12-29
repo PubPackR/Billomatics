@@ -7,6 +7,14 @@ quietly <- function(expr) {
   invisible(result)
 }
 
+# Whether the code ends with an interrupt, as after Esc, and not with an error
+is_interrupted <- function(expr) {
+  tryCatch({
+    quietly(expr)
+    FALSE
+  }, interrupt = function(e) TRUE)
+}
+
 # Runs a remote command in bash. `during` is called once after the first bytes of the output, while
 # the command still runs: a table larger than the pipe's buffers is then in the middle of its COPY.
 run_in_bash <- function(bash, command, during = NULL) {
@@ -65,10 +73,9 @@ local_remote_psql <- function(env = parent.frame(), during = NULL, dbname = "pos
     run_in_bash(bash, command, hook)
   }
   local_mocked_bindings(
-    ssh_exec_internal = function(session, command, ...) {
-      result <- run(command)
-      if (result$status != 0) stop(rawToChar(result$stderr))
-      result
+    ssh_exec_internal = function(session, command, error) {
+      stopifnot(!error)
+      run(command)
     },
     ssh_exec_wait = function(session, command, std_out, std_err) {
       result <- run(command)

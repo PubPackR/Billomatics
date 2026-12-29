@@ -172,3 +172,109 @@ test_that("a local table is kept when production's view cannot be created here",
   expect_identical(rows_of(sides$local, "ids")$id, 99L)
   expect_match(sync_both(sides$local, "ids"), "Kein Download", all = FALSE)
 })
+
+test_that("a view under a needed view gets production's definition too", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local,
+          "CREATE VIEW {s}.base_v AS SELECT id FROM {s}.leads WHERE payload::text LIKE '%a%'",
+          "CREATE VIEW {s}.top_v AS SELECT id FROM {s}.base_v")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.base_v AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'",
+          "CREATE VIEW {s}.top_v AS SELECT id FROM {s}.base_v",
+          "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads WHERE payload LIKE '%b%'")
+
+  messages <- sync_both(sides$local, "leads", "top_v")
+
+  expect_identical(rows_of(sides$local, "top_v")$id, 1L)
+  expect_match(messages, "base_v: its local definition no longer fits", all = FALSE)
+  expect_match(dropped_definitions(sides$local, "base_v"), "payload ~~ '%a%'", fixed = TRUE)
+  # Production does not have mine: it is reported, and the call goes on
+  expect_match(messages, "mine could not be created: .*jsonb ~~", all = FALSE)
+})
+
+test_that("a lost view that is not listed does not stop the call when production cannot be asked for it", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'")
+  calls <- new.env()
+  calls$n <- 0
+  local_mocked_bindings(connect_to_studyflix_ssh = function(...) {
+    calls$n <- calls$n + 1
+    if (calls$n > 1) stop("no VPN")
+    list("session", "passphrase")
+  })
+
+  messages <- sync_both(sides$local, "leads")
+
+  expect_match(messages, "Production could not be asked for the views .*mine.*: no VPN", all = FALSE)
+  expect_match(messages, "mine could not be created", all = FALSE)
+  expect_identical(ref_type(sides$local, "leads"), "uuid")
+})
+
+test_that("a view that one call lost comes back with the next one, once its other table is renewed", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local,
+          "CREATE VIEW {s}.mine AS SELECT l.id FROM {s}.leads l JOIN {s}.calls c ON l.ref = c.ref",
+          "CREATE VIEW {s}.never AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'")
+
+  first <- sync_both(sides$local, "leads")
+  expect_match(first, "mine could not be created: .*uuid = text", all = FALSE)
+  second <- sync_both(sides$local, "calls")
+
+  expect_identical(rows_of(sides$local, "mine")$id, 1L)
+  expect_match(second, "mine, which an earlier call had lost, is back", all = FALSE)
+  expect_identical(dropped_definitions(sides$local, "mine"), character())
+  # One that still does not fit stays kept, once
+  expect_match(second, "never could not be created", all = FALSE)
+  expect_length(dropped_definitions(sides$local, "never"), 1)
+})
+
+test_that("a needed view stays usable when an older table under it cannot be downloaded", {
+  sides <- local_older_copies()
+  both_sides(sides, "CREATE VIEW {s}.v AS SELECT id FROM {s}.calls")
+  script <- remote_psql_script
+  local_mocked_bindings(remote_psql_script = function(sql) {
+    if (grepl("COPY (SELECT \"id\"", sql, fixed = TRUE)) "echo 'ERROR:  permission denied for table calls' >&2; exit 3"
+    else script(sql)
+  })
+
+  messages <- sync_both(sides$local, "v")
+
+  expect_match(messages, "calls could not be downloaded: ERROR:  permission denied", all = FALSE)
+  expect_match(messages, "calls could not be renewed; its older local copy is kept", all = FALSE)
+  expect_identical(rows_of(sides$local, "v")$id, 1L)
+  expect_error(sync_both(sides$local, "v", "calls"), "1 table\\(s\\) could not be downloaded: .*calls")
+})
+
+test_that("a local definition is kept when Esc comes after production's was fetched", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local,
+          "CREATE VIEW {s}.kind_a AS SELECT l.id FROM {s}.leads l JOIN {s}.calls c ON l.id = c.id")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.kind_a AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'")
+  download <- download_table_via_ssh
+  local_mocked_bindings(download_table_via_ssh = function(table, ...) {
+    if (grepl("calls", table)) stop_interrupted()
+    download(table, ...)
+  })
+
+  messages <- testthat::capture_messages(expect_true(tryCatch({
+    sync_both(sides$local, "leads", "kind_a")
+    FALSE
+  }, interrupt = function(e) TRUE)))
+
+  expect_identical(rows_of(sides$local, "kind_a")$id, 1L)
+  expect_match(dropped_definitions(sides$local, "kind_a"), "payload ~~ '%a%'", fixed = TRUE)
+})
+
+test_that("the definition of a local view is kept when a table takes its name", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local, "CREATE TABLE {s}.x AS SELECT 5 AS id")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.x AS SELECT id FROM {s}.leads")
+
+  utils::capture.output(messages <- testthat::capture_messages(
+    postgres_connect(con = sides$local$con, local_dbname = "postgres", force_interactive = TRUE,
+                     needed_tables = paste0(sides$local$schema, c(".leads", ".x")), update_local_tables = TRUE)
+  ))
+
+  expect_identical(rows_of(sides$local, "x")$id, 5L)
+  expect_match(messages, "x: it is a table on production", all = FALSE)
+  expect_match(dropped_definitions(sides$local, "x"), "leads", fixed = TRUE)
+})

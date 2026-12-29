@@ -11,7 +11,7 @@ remote_psql(psql_args)
 \verb{-t -A -c "SELECT 1"}, including any redirection that follows psql.}
 }
 \value{
-Character. The command for \code{ssh::ssh_exec_internal()}.
+Character. The command for \code{run_remote()}.
 }
 \description{
 Builds the psql call that runs on the Shiny host as application-user. The

@@ -231,6 +231,43 @@ test_that("a table copied by an older version is downloaded once more, in both m
   expect_null(tables_to_pull(db, "leads", update_local_tables = TRUE, ssh_session = "session"))
 })
 
+test_that("an empty list of tables needs no download", {
+  db <- local_test_schema()
+  local_remote_psql()
+
+  expect_identical(quietly(postgres_get_tables_to_pull(character(), db$con, FALSE)), character())
+  expect_null(quietly(postgres_get_tables_to_pull(character(), db$con, TRUE, ssh_session = "session")))
+  expect_identical(quietly(postgres_connect(con = db$con, local_dbname = "postgres", force_interactive = TRUE,
+                                            needed_tables = character())), db$con)
+})
+
+test_that("a table that something else created anew is replaced in the update mode only", {
+  db <- local_test_schema()
+  local_remote_psql()
+  updated <- "timestamptz '2026-12-29 08:00:00+00' AS updated_at"
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.leads AS SELECT 1 AS id, {updated}"))
+  pull(db, "leads")
+  leads <- paste0(db$schema, ".leads")
+  # An older version of the sync, or a script: same rows and updated_at, but another type
+  DBI::dbExecute(db$con, glue::glue("DROP TABLE {db$schema}.leads"))
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.leads AS SELECT '1'::text AS id, {updated}"))
+
+  expect_identical(tables_to_pull(db, "leads", update_local_tables = TRUE, ssh_session = "session"), leads)
+  expect_message(kept <- postgres_get_tables_to_pull(leads, db$con, FALSE), paste0("they are kept: ", leads))
+  expect_identical(kept, character())
+
+  # Only a view reads it: kept in both modes
+  DBI::dbExecute(db$con, glue::glue("CREATE VIEW {db$schema}.v AS SELECT id FROM {db$schema}.leads"))
+  expect_message(
+    pulled <- postgres_get_tables_to_pull(paste0(db$schema, ".v"), db$con, TRUE, ssh_session = "session"),
+    paste0("they are kept: ", leads)
+  )
+  expect_identical(pulled, paste0(db$schema, ".v"))
+
+  pull(db, "leads")
+  expect_no_message(postgres_get_tables_to_pull(leads, db$con, FALSE))
+})
+
 test_that("a table whose writing was interrupted is downloaded again by the next call", {
   db <- local_test_schema()
   local_remote_psql()

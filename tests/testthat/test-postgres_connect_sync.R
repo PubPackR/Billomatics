@@ -60,13 +60,43 @@ test_that("a download that fails says why", {
   expect_false(result)
 })
 
-test_that("Esc during a download is an error, not a failed table", {
+test_that("Esc during a download is an interrupt, not a failed table", {
   # ssh catches the interrupt and gives NULL
   mock_table_copy(environment(), "\"1\"\n", status = NULL)
 
-  failure <- expect_error(download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
-                          "download of table s.t was interrupted")
-  expect_false(inherits(failure, "billomatics_table_download_failed"))
+  expect_true(is_interrupted(download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session")))
+})
+
+# ssh's answer to every other remote command
+mock_remote_answer <- function(env, status, errors = "") {
+  testthat::skip_if_not_installed("ssh")
+  local_mocked_bindings(ssh_exec_internal = function(session, command, error) {
+    stopifnot(!error)
+    list(status = status, stdout = raw(), stderr = charToRaw(errors))
+  }, .package = "ssh", .env = env)
+}
+
+test_that("Esc during any other remote command is an interrupt too", {
+  mock_remote_answer(environment(), status = NULL)
+  local_mocked_bindings(dbExistsTable = function(...) TRUE, .package = "DBI")
+
+  expect_true(is_interrupted(get_table_metadata("s.t", "session")))
+  expect_true(is_interrupted(test_view_or_table("session", "s.t")))
+  expect_true(is_interrupted(get_requested_views("session", "s.v")))
+  expect_true(is_interrupted(get_all_functions("session")))
+  expect_true(is_interrupted(sync_schemas_to_local("con", "session")))
+  expect_true(is_interrupted(check_tables_needs_update_batched(c("s.t", "s.u"), "con", "session")))
+  local_mocked_bindings(connect_to_studyflix_ssh = function(...) list("session", "passphrase"))
+  local_mocked_bindings(ssh_disconnect = function(...) NULL, .package = "ssh")
+  expect_true(is_interrupted(production_view_definitions("s.v", NULL, "passphrase")))
+})
+
+test_that("a remote command that fails gives psql's error", {
+  mock_remote_answer(environment(), status = 1L, errors = "ERROR:  permission denied for schema s\n")
+  expect_error(run_remote("session", "psql"), "failed with status 1: ERROR:  permission denied for schema s")
+
+  mock_remote_answer(environment(), status = -1L)
+  expect_error(run_remote("session", "psql"), "failed with status -1: it gave no cause")
 })
 
 test_that("a file that a full disk cut short counts as a failed download", {
@@ -212,6 +242,7 @@ mock_sync <- function(env, database = "studyflix_local", tables_to_pull = charac
       pull(table)
     },
     postgres_restart_identities = function(...) NULL,
+    has_dropped_views = function(...) FALSE,
     .env = env
   )
   seen
@@ -265,11 +296,26 @@ test_that("postgres_connect() loads the other tables and then names the one that
   expect_identical(seen$pulls$s.b$available_tables, character())
 })
 
+test_that("a table that only a view reads can fail without stopping the call", {
+  seen <- mock_sync(environment(), tables_to_pull = c("s.under_v", "s.b"), pull = function(table) {
+    if (table == "s.under_v") {
+      rlang::abort("failed", class = "billomatics_table_download_failed", table = table, passphrase = "kept")
+    }
+    list(passphrase = "kept")
+  })
+
+  expect_message(postgres_connect(con = "local_con", force_interactive = TRUE, needed_tables = c("s.v", "s.b")),
+                 "s.under_v could not be renewed; its older local copy is kept")
+  expect_named(seen$pulls, c("s.under_v", "s.b"))
+  expect_identical(seen$pulls$s.b$preset_ssh_key, "kept")
+  expect_identical(seen$pulls$s.b$available_tables, character())
+})
+
 # A local database whose views, all in the schema s, the sync has dropped. A statement with the word
-# "broken" fails; the definitions that are kept are recorded
+# "broken" fails; the definitions that are kept, and the views that production is asked for, are recorded
 mock_dropped_views <- function(env, definitions) {
   state <- new.env()
-  state$relations <- state$kept <- character()
+  state$relations <- state$kept <- state$asked <- character()
   local_mocked_bindings(
     dbGetQuery = function(conn, statement, ...) {
       if (grepl("current_database", statement, fixed = TRUE)) return(data.frame(db = "studyflix_local"))
@@ -285,8 +331,15 @@ mock_dropped_views <- function(env, definitions) {
     },
     .package = "DBI", .env = env
   )
-  local_mocked_bindings(keep_dropped_view = function(con, name, sql) state$kept <- c(state$kept, name),
-                        local_copies_to_renew = function(...) character(), .env = env)
+  local_mocked_bindings(
+    keep_dropped_view = function(con, name, sql) state$kept <- c(state$kept, name),
+    production_view_definitions = function(names, ssh_key_path, passphrase) {
+      state$asked <- c(state$asked, names)
+      data.frame(name = character(), sql = character())
+    },
+    local_copies_to_renew = function(...) character(),
+    .env = env
+  )
   state
 }
 
@@ -309,6 +362,8 @@ test_that("a needed view that its local definition cannot bring back is taken fr
 
   expect_named(seen$pulls, c("s.t", "s.only_local", "s.needed"))
   expect_identical(seen$pulls$s.needed$preset_ssh_key, "passphrase")
+  # Production is asked once for a view that is not listed, and only for its definition
+  expect_identical(state$asked, "s.own")
   expect_setequal(state$relations, c("s.needed", "s.fine"))
   # No local definition gets lost, also when production's takes its place
   expect_setequal(state$kept, c("s.only_local", "s.needed", "s.own"))
@@ -320,12 +375,13 @@ test_that("a needed view that its local definition cannot bring back is taken fr
 
 test_that("an interrupted download stops the call and brings the dropped views back", {
   seen <- mock_sync(environment(), tables_to_pull = c("s.a", "s.b"),
-                    pull = function(table) stop("The download of table s.a was interrupted."))
+                    pull = function(table) stop_interrupted())
   state <- mock_dropped_views(environment(), c(own = "broken", fine = "SELECT 1"))
 
-  messages <- capture_messages(expect_error(
-    postgres_connect(con = "local_con", force_interactive = TRUE, needed_tables = c("s.a", "s.b")), "was interrupted"
-  ))
+  messages <- capture_messages(tryCatch({
+    postgres_connect(con = "local_con", force_interactive = TRUE, needed_tables = c("s.a", "s.b"))
+    fail("The call went on")
+  }, interrupt = function(e) NULL))
 
   expect_named(seen$pulls, "s.a")
   expect_identical(state$relations, "s.fine")
