@@ -324,9 +324,13 @@ mock_dropped_views <- function(env, definitions) {
       if (grepl("is_table", statement, fixed = TRUE)) {
         return(data.frame(name = state$relations, is_table = rep(FALSE, length(state$relations))))
       }
-      data.frame(name = paste0("s.", names(definitions)),
-                 definition = sprintf("CREATE OR REPLACE VIEW \"s\".\"%s\" AS %s", names(definitions), definitions))
+      views <- data.frame(name = paste0("s.", names(definitions)))
+      views$definition <- sprintf("CREATE OR REPLACE VIEW \"s\".\"%s\" AS %s", names(definitions), definitions)
+      # All views, or the one that the query names at its end
+      if (!grepl("|| viewname = ", statement, fixed = TRUE)) return(views)
+      views[endsWith(statement, paste0("'", views$name, "'")), ]
     },
+    dbQuoteString = function(conn, x, ...) paste0("'", x, "'"),
     dbExecute = function(conn, statement, ...) {
       if (grepl("broken", statement)) stop("jsonb ~~ text")
       state$relations <- union(state$relations, sub("^CREATE OR REPLACE VIEW \"s\"\\.\"(\\w+)\" .*", "s.\\1", statement))

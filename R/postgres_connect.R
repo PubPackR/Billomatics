@@ -253,11 +253,15 @@ postgres_connect <- function(postgres_keys = NULL,
       state$views <- keep_local_definitions(con, views)
       # Esc or an error ends the call early: the views dropped until then come back, or are reported.
       # try(), so that the first error is the one the user sees. suspendInterrupts(), here and below: Esc
-      # waits until the views are created and reported. After Esc, no view waits for another program again
+      # waits until the views are created and reported. After Esc, no view waits for another program again. The
+      # list of the kept definitions can, and one more Esc ends that wait; the views are reported then too
       views_done <- FALSE
       on.exit(suspendInterrupts(if (!views_done) try({
-        restore_local_views(con, state, wait = FALSE)
-        report_views(con, state$views)
+        interrupted <- tryCatch({
+          restore_local_views(con, state, wait = FALSE)
+          FALSE
+        }, interrupt = function(e) TRUE)
+        report_views(con, state$views, interrupted = interrupted)
       })), add = TRUE, after = FALSE)
 
       queue <- tables_to_pull
@@ -1693,12 +1697,13 @@ local_view_definitions <- function(con) {
 #'
 #' @param con Local DBI connection.
 #' @param views The data frame from `local_view_definitions()`.
+#' @param had_own For each view, `TRUE` when it had its local definition until it was dropped.
 #' @param from_earlier_call `FALSE` once the call itself has dropped views.
 #' @return `views` with a row for each name in `billomatics_sync.dropped_views` that does not exist locally,
 #'   with its newest definition. A view whose name a production table has taken is left out: a script that
 #'   lists the table must never read the old view in its place.
 #' @noRd
-add_dropped_views <- function(con, views, from_earlier_call = TRUE) {
+add_dropped_views <- function(con, views, had_own = views$is_own, from_earlier_call = TRUE) {
   # ---- start ---- #
   dropped <- when_free(con, function() {
     if (has_dropped_views(con)) DBI::dbGetQuery(con, "
@@ -1718,7 +1723,7 @@ add_dropped_views <- function(con, views, from_earlier_call = TRUE) {
       next
     }
     # Somebody has changed the view. Its definition before is only needed if the view did not have it any more
-    if (views$newly_kept[row] && views$is_own[row]) forget_dropped_view(con, views$name[row], views$local_sql[row])
+    if (views$newly_kept[row] && had_own[row]) forget_dropped_view(con, views$name[row], views$local_sql[row])
     views[row, c("local_sql", "from_earlier_call", "newly_kept")] <- list(dropped$definition[i], FALSE, FALSE)
   }
   is_new <- is.na(known)
@@ -1804,7 +1809,7 @@ add_production_view <- function(views, name, sql, first) {
 #'   from_production, `TRUE` for one that has production's; created_sql, the statement that would create that one
 #'   again; and error, `NA` for a view that is as it should be. One whose production definition had to go first
 #'   and failed has an error and can still exist as it was. When Esc or an error ends the function, `state$views`
-#'   says what was done until then.
+#'   says what was done until then; a view that is still missing can then have no error.
 #' @noRd
 restore_local_views <- function(con, state, wait = TRUE) {
   # ---- start ---- #
@@ -1826,9 +1831,11 @@ restore_local_views <- function(con, state, wait = TRUE) {
     if (is.na(error)) message(sprintf("\u2705 View %s created.", name))
     error
   }
+  # Of this view only: to read a definition waits for another program that has changed the view. NA for a
+  # materialized view
   local_sql_of <- function(name) {
-    local_views <- local_view_definitions(con)
-    local_views$local_sql[match(name, local_views$name)]
+    of_view <- paste0(local_views_query, " AND schemaname || '.' || viewname = ", DBI::dbQuoteString(con, name))
+    query_when_free(con, of_view)$definition[1]
   }
   views$error <- rep(NA_character_, nrow(views))
   has_production <- character()
@@ -1836,7 +1843,10 @@ restore_local_views <- function(con, state, wait = TRUE) {
 
   # A view can fail because one that it reads is not back yet, so it goes on as long as one more succeeds
   repeat {
-    views <- add_dropped_views(con, views, from_earlier_call = FALSE)
+    # Noted first: the next statement can wait for another program, and Esc can end it there
+    had_own <- views$is_own
+    views$is_own[!views$name %in% local_relations(con)$name] <- FALSE
+    views <- add_dropped_views(con, views, had_own, from_earlier_call = FALSE)
     relations <- local_relations(con)
     tables <- relations$name[relations$is_table]
     is_missing <- !views$name %in% relations$name
@@ -1920,18 +1930,25 @@ set_lock_timeout <- function(con, limit) {
 #' @param views The data frame that `restore_local_views()` has left in its `state`.
 #' @param production_asked `FALSE` when the call has not looked for production's definitions; the message then
 #'   says how to get one.
+#' @param interrupted `TRUE` when Esc has ended `restore_local_views()`. The definitions are then only reported,
+#'   and all of them stay kept: `views` can lack one that somebody has changed while the sync ran.
 #' @return The names of the views that failed and do not exist locally any more.
 #' @noRd
-report_views <- function(con, views, production_asked = TRUE) {
+report_views <- function(con, views, production_asked = TRUE, interrupted = FALSE) {
   # ---- start ---- #
   relations <- local_relations(con)
   tables <- relations$name[relations$is_table]
+  if (interrupted) {
+    views$error[!views$name %in% relations$name & is.na(views$error)] <- "the call ended before its turn came."
+  }
 
   # A view that is there with its local definition has it itself. One that got production's on purpose keeps
   # its local definition only if an earlier call had kept it
   is_view <- views$name %in% setdiff(relations$name, tables)
   not_needed <- is_view & (views$is_own | (views$from_production & views$production_first & views$newly_kept))
-  for (i in which(!is.na(views$local_sql) & not_needed)) forget_dropped_view(con, views$name[i], views$local_sql[i])
+  if (!interrupted) {
+    for (i in which(!is.na(views$local_sql) & not_needed)) forget_dropped_view(con, views$name[i], views$local_sql[i])
+  }
 
   for (i in which(!is.na(views$local_sql) & is.na(views$error))) {
     name <- views$name[i]
@@ -1944,7 +1961,7 @@ report_views <- function(con, views, production_asked = TRUE) {
       "another program has created it anew while the sync ran."
     }
     if (!is.null(replaced)) {
-      keep_dropped_view(con, name, views$local_sql[i], try_again = !is_table)
+      if (!interrupted) keep_dropped_view(con, name, views$local_sql[i], try_again = !is_table)
       message(sprintf("\u2139\ufe0f View %s: %s The local definition is kept in billomatics_sync.dropped_views.",
                       name, replaced))
     } else if (views$from_earlier_call[i] && !views$from_production[i]) {
@@ -1969,7 +1986,7 @@ report_views <- function(con, views, production_asked = TRUE) {
       advice <- paste(advice, "If production has the view, list it in needed_tables to get production's version.")
     }
     if (!is.na(views$local_sql[i])) {
-      keep_dropped_view(con, name, views$local_sql[i])
+      if (!interrupted) keep_dropped_view(con, name, views$local_sql[i])
       advice <- paste(advice, "Its local definition is kept in billomatics_sync.dropped_views, and the next",
                       "call tries it again. Delete it there if you do not need the view.")
     }

@@ -1019,28 +1019,116 @@ test_that("Esc in a wait after production's view was created keeps the user's ow
   sides <- local_older_copies()
   run_sql(sides$production, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 2 AS production FROM {s}.leads")
   run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'",
+          "CREATE VIEW {s}.top AS SELECT m.id FROM {s}.mine m JOIN {s}.calls c ON m.id = c.id")
+  other <- local_open_change(sides$local, "SELECT 1")
+  found <- production_view_definitions
+  local_mocked_bindings(
+    # Production's version of mine is created after that, and then top waits
+    production_view_definitions = function(...) {
+      run_sql(other, sides$local, "LOCK TABLE {s}.calls IN ACCESS EXCLUSIVE MODE")
+      found(...)
+    },
+    pause_for_sync = function() rlang::interrupt()
+  )
+
+  messages <- sync_until_esc(sides$local, "leads")
+  DBI::dbRollback(other)
+
+  expect_match(messages, "mine: its local definition no longer fits, so it has production's now", all = FALSE)
+  expect_identical(rows_of(sides$local, "mine")$production, 2L)
+  expect_match(dropped_definitions(sides$local, "mine"), "payload ~~ '%a%'", fixed = TRUE)
+})
+
+test_that("views come back without a wait for one that the sync has not dropped", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 2 AS production FROM {s}.leads")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads WHERE payload LIKE '%a%'",
           "CREATE VIEW {s}.unrelated AS SELECT id FROM {s}.calls")
   other <- local_open_change(sides$local, "SELECT 1")
   found <- production_view_definitions
-  waits <- new.env()
-  waits$n <- 0
   local_mocked_bindings(
     production_view_definitions = function(...) {
       run_sql(other, sides$local, "CREATE OR REPLACE VIEW {s}.unrelated AS SELECT id FROM {s}.calls WHERE id > 0")
       found(...)
     },
+    pause_for_sync = function() stop("The call waits")
+  )
+
+  messages <- sync_both(sides$local, "leads")
+
+  expect_identical(rows_of(sides$local, "mine")$production, 2L)
+  expect_match(messages, "mine: its local definition no longer fits, so it has production's now", all = FALSE)
+})
+
+test_that("missing views are named also when a second Esc ends the clean-up", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 1 AS own FROM {s}.leads",
+          "CREATE VIEW {s}.changed AS SELECT id, 1 AS version FROM {s}.leads",
+          "CREATE VIEW {s}.untouched AS SELECT id FROM {s}.calls")
+  other <- local_open_change(sides$local, "SELECT 1")
+  third <- local_other_session()
+  append <- append_table_file
+  waits <- new.env()
+  waits$n <- 0
+  local({
+    # Not in the list of the call, which has read all definitions before
+    before_download("leads", function() {
+      run_sql(third, sides$local, "CREATE OR REPLACE VIEW {s}.changed AS SELECT id, 2 AS version FROM {s}.leads")
+    })
+    local_mocked_bindings(
+      append_table_file = function(...) {
+        run_sql(other, sides$local, "LOCK TABLE billomatics_sync.dropped_views IN ACCESS EXCLUSIVE MODE")
+        append(...)
+      },
+      # Esc in the sync and in its clean-up; the report then waits for nothing
+      pause_for_sync = function() {
+        waits$n <- waits$n + 1
+        if (waits$n > 2) stop("The report waits")
+        rlang::interrupt()
+      }
+    )
+    messages <- sync_until_esc(sides$local, "leads")
+    for (view in c("mine", "changed")) {
+      expected <- paste(view, "could not be created: the call ended .*the next call tries it again")
+      expect_match(messages, expected, all = FALSE)
+    }
+    expect_false(any(grepl("untouched|created it anew", messages)))
+  })
+  DBI::dbRollback(other)
+
+  expect_identical(local_views(sides$local), "untouched")
+  sync_both(sides$local, "leads")
+  expect_identical(rows_of(sides$local, "mine")$own, 1L)
+  expect_identical(rows_of(sides$local, "changed")$version, 2L)
+  expect_identical(dropped_definitions(sides$local, "mine"), character())
+})
+
+test_that("a view that another program has created anew keeps the user's own definition after a second Esc", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 1 AS own FROM {s}.leads")
+  other <- local_open_change(sides$local, "SELECT 1")
+  third <- local_other_session()
+  append <- append_table_file
+  waits <- new.env()
+  waits$n <- 0
+  local_mocked_bindings(
+    append_table_file = function(...) {
+      run_sql(other, sides$local, "LOCK TABLE billomatics_sync.dropped_views IN ACCESS EXCLUSIVE MODE")
+      append(...)
+    },
     pause_for_sync = function() {
       waits$n <- waits$n + 1
-      if (waits$n == 1) rlang::interrupt()
-      DBI::dbRollback(other)
+      if (waits$n == 1) run_sql(third, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 2 AS own FROM {s}.calls")
+      rlang::interrupt()
     }
   )
 
   messages <- sync_until_esc(sides$local, "leads")
+  DBI::dbRollback(other)
 
-  expect_match(messages, "mine: its local definition no longer fits, so it has production's now", all = FALSE)
-  expect_identical(rows_of(sides$local, "mine")$production, 2L)
-  expect_match(dropped_definitions(sides$local, "mine"), "payload ~~ '%a%'", fixed = TRUE)
+  expect_match(messages, "mine: another program has created it anew while the sync ran", all = FALSE)
+  expect_identical(rows_of(sides$local, "mine")$own, 2L)
+  expect_match(dropped_definitions(sides$local, "mine"), "1 AS own")
 })
 
 test_that("a view waits for a table that another program has locked, and comes back as it was", {
