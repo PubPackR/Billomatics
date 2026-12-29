@@ -178,6 +178,13 @@ postgres_connect <- function(postgres_keys = NULL,
       if (!update_local_tables &&
             length(suppressMessages(postgres_get_tables_to_pull(needed_tables, con, FALSE))) == 0) {
         message("\u2705 Alle Tabellen bereits lokal vorhanden. Kein Download n\u00f6tig.")
+        missing_views <- add_dropped_views(con, view_rows(character()))$name
+        if (length(missing_views) > 0) {
+          message(sprintf(paste(
+            "\u26a0 These local views are missing at the moment: %s. Another R session is syncing the local database",
+            "and tries to create them again at its end."
+          ), paste(missing_views, collapse = ", ")))
+        }
         return(con_to_return)
       }
       wait_for_sync_lock(con)
@@ -367,7 +374,9 @@ postgres_connect <- function(postgres_keys = NULL,
 
       # Views that an earlier call dropped before R was closed: their tables can all be there by now
       lost_views <- add_dropped_views(con, view_rows(character()))
-      if (nrow(lost_views) > 0) suspendInterrupts(report_views(con, restore_local_views(con, lost_views)))
+      if (nrow(lost_views) > 0) {
+        suspendInterrupts(report_views(con, restore_local_views(con, lost_views), production_asked = FALSE))
+      }
     }
 
     return(con_to_return)
@@ -1762,9 +1771,11 @@ restore_local_views <- function(con, views) {
 #'
 #' @param con Local DBI connection.
 #' @param views The data frame from `restore_local_views()`.
+#' @param production_asked `FALSE` when the call has not looked for production's definitions; the message then
+#'   says how to get one.
 #' @return The names of the views that failed and do not exist locally any more.
 #' @noRd
-report_views <- function(con, views) {
+report_views <- function(con, views, production_asked = TRUE) {
   # ---- start ---- #
   force(views) # The caller can pass restore_local_views() itself, which has to run first
   relations <- local_relations(con)
@@ -1806,6 +1817,9 @@ report_views <- function(con, views) {
     }
     advice <- ""
     if (grepl("relation .* does not exist", views$error[i])) advice <- " Add the missing table to needed_tables."
+    if (!production_asked) {
+      advice <- paste(advice, "If production has the view, list it in needed_tables to get production's version.")
+    }
     if (!is.na(views$local_sql[i])) {
       keep_dropped_view(con, name, views$local_sql[i])
       advice <- paste(advice, "Its local definition is kept in billomatics_sync.dropped_views, and the next",

@@ -103,6 +103,8 @@ test_that("the definition of a local view that cannot come back is kept", {
   expect_identical(local_views(sides$local), character())
   expect_match(messages, "mine could not be created: .*jsonb ~~", all = FALSE)
   expect_match(messages, "definition is kept in billomatics_sync.dropped_views", all = FALSE)
+  # Production was asked for the view and does not have it
+  expect_false(any(grepl("list it in needed_tables", messages)))
   expect_match(dropped_definitions(sides$local, "mine"), "payload ~~ '%a%'", fixed = TRUE)
 })
 
@@ -527,6 +529,25 @@ test_that("a call that needs no download does not wait, and leaves the definitio
   expect_error(sync_both(sides$local, "leads"), "The call waits")
 })
 
+test_that("a call that does not wait names the views that the running sync has dropped", {
+  sides <- local_older_copies()
+  sync_both(sides$local, "calls")
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads",
+          "CREATE VIEW {s}.still_there AS SELECT id FROM {s}.calls")
+  other <- local_other_session()
+  expect_true(try_sync_lock(other))
+  keep_local_definitions(other, local_view_definitions(other))
+  run_sql(other, sides$local, "DROP VIEW {s}.mine")
+
+  messages <- sync_both(sides$local, "calls")
+
+  expect_match(messages, "views are missing at the moment: \\S+\\.mine\\. Another R session", all = FALSE)
+  expect_false(any(grepl("still_there", messages)))
+  # The running sync creates it again, not this call
+  expect_identical(local_views(sides$local), "still_there")
+  expect_length(dropped_definitions(sides$local, "mine"), 1)
+})
+
 test_that("the lock is free after a call, after an error and after Esc, also with a pool of one connection", {
   sides <- local_older_copies()
   other <- local_other_session()
@@ -590,4 +611,27 @@ test_that("a lost view comes back with a call that needs no download", {
   expect_identical(rows_of(sides$local, "mine")$own, 7L)
   expect_identical(dropped_definitions(sides$local, "mine"), character())
   expect_false(any(grepl("mine", sync_both(sides$local, "leads"))))
+})
+
+test_that("a lost view that only production's version can bring back is reported with what helps", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local,
+          "CREATE VIEW {s}.kind_a AS SELECT id FROM {s}.leads WHERE payload::text LIKE '%a%'")
+  sync_both(sides$local, "leads")
+  # As a sync leaves it when R is closed after leads
+  view <- paste0(sides$local$schema, ".kind_a")
+  keep_dropped_view(sides$local$con, view, sprintf(
+    "CREATE OR REPLACE VIEW %s AS SELECT id FROM %s.leads WHERE payload LIKE '%%a%%'", view, sides$local$schema
+  ))
+
+  messages <- sync_both(sides$local, "leads")
+
+  expect_match(messages, "Kein Download", all = FALSE)
+  expect_match(messages, "kind_a could not be created: .*list it in needed_tables to get production's version",
+               all = FALSE)
+
+  # The message's advice helps
+  sync_both(sides$local, "leads", "kind_a")
+  expect_identical(rows_of(sides$local, "kind_a")$id, 1L)
+  expect_false(any(grepl("kind_a", sync_both(sides$local, "leads"))))
 })
