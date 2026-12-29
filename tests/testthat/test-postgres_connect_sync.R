@@ -227,7 +227,7 @@ mock_sync <- function(env, database = "studyflix_local", tables_to_pull = charac
   local_mocked_bindings(
     dbGetQuery = function(conn, statement, ...) {
       if (grepl("current_database", statement, fixed = TRUE)) return(data.frame(db = database))
-      data.frame(schemaname = character(), viewname = character(), definition = character())
+      data.frame(name = character(), definition = character())
     },
     .package = "DBI", .env = env
   )
@@ -244,6 +244,7 @@ mock_sync <- function(env, database = "studyflix_local", tables_to_pull = charac
     create_local_copy_records = function(...) NULL,
     try_sync_lock = function(...) TRUE,
     has_dropped_views = function(...) FALSE,
+    set_lock_timeout = function(...) NULL,
     .env = env
   )
   seen
@@ -323,7 +324,8 @@ mock_dropped_views <- function(env, definitions) {
       if (grepl("is_table", statement, fixed = TRUE)) {
         return(data.frame(name = state$relations, is_table = rep(FALSE, length(state$relations))))
       }
-      data.frame(schemaname = "s", viewname = names(definitions), definition = unname(definitions))
+      data.frame(name = paste0("s.", names(definitions)),
+                 definition = sprintf("CREATE OR REPLACE VIEW \"s\".\"%s\" AS %s", names(definitions), definitions))
     },
     dbExecute = function(conn, statement, ...) {
       if (grepl("broken", statement)) stop("jsonb ~~ text")

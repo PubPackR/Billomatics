@@ -523,8 +523,12 @@ test_that("a call that needs no download does not wait, and leaves the definitio
   keep_local_definitions(other, local_view_definitions(other))
   local_mocked_bindings(pause_for_sync = function() stop("The call waits"))
 
-  expect_match(sync_both(sides$local, "calls"), "Kein Download", all = FALSE)
+  messages <- sync_both(sides$local, "calls")
 
+  expect_match(messages, "Kein Download", all = FALSE)
+  # The running sync has not dropped mine yet, but can do so at any time
+  expect_match(messages, "Another R session is syncing the local database", all = FALSE)
+  expect_false(any(grepl("mine", messages)))
   expect_length(dropped_definitions(sides$local, "mine"), 1)
   expect_error(sync_both(sides$local, "leads"), "The call waits")
 })
@@ -541,7 +545,7 @@ test_that("a call that does not wait names the views that the running sync has d
 
   messages <- sync_both(sides$local, "calls")
 
-  expect_match(messages, "views are missing at the moment: \\S+\\.mine\\. Another R session", all = FALSE)
+  expect_match(messages, "Another R session is syncing .* Missing at the moment: \\S+\\.mine\\.", all = FALSE)
   expect_false(any(grepl("still_there", messages)))
   # The running sync creates it again, not this call
   expect_identical(local_views(sides$local), "still_there")
@@ -634,4 +638,169 @@ test_that("a lost view that only production's version can bring back is reported
   sync_both(sides$local, "leads", "kind_a")
   expect_identical(rows_of(sides$local, "kind_a")$id, 1L)
   expect_false(any(grepl("kind_a", sync_both(sides$local, "leads"))))
+})
+
+# Runs `action` once, right before the rows of the table are downloaded
+before_download <- function(table, action, env = parent.frame()) {
+  download <- download_table_via_ssh
+  local_mocked_bindings(download_table_via_ssh = function(name, ...) {
+    if (endsWith(name, paste0(".", table))) action()
+    download(name, ...)
+  }, .env = env)
+}
+
+test_that("a view that is created or changed while the sync runs is not lost", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.changed AS SELECT id, 1 AS version FROM {s}.calls")
+  other <- local_other_session()
+  before_download("leads", function() {
+    run_sql(other, sides$local, "CREATE VIEW {s}.fresh AS SELECT id, 9 AS own FROM {s}.calls",
+            "CREATE OR REPLACE VIEW {s}.changed AS SELECT id, 2 AS version FROM {s}.calls")
+  })
+
+  messages <- sync_both(sides$local, "leads", "calls")
+
+  expect_identical(rows_of(sides$local, "fresh")$own, 9L)
+  expect_identical(rows_of(sides$local, "changed")$version, 2L)
+  expect_false(any(grepl("fresh|changed", messages)))
+  expect_identical(dropped_definitions(sides$local, "fresh"), character())
+  expect_identical(dropped_definitions(sides$local, "changed"), character())
+})
+
+test_that("a view that is created while the sync runs comes back also after R was closed", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local, "CREATE TABLE {s}.last AS SELECT 1 AS id")
+  first <- DBI::dbConnect(RPostgres::Postgres(), host = "localhost", user = "postgres", dbname = "postgres",
+                          port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")))
+  local({
+    before_download("leads", function() run_sql(sides$local$con, sides$local,
+                                                "CREATE VIEW {s}.fresh AS SELECT id, 9 AS own FROM {s}.calls"))
+    before_download("last", function() {
+      DBI::dbDisconnect(first)
+      stop("R is closed")
+    })
+    expect_error(suppressWarnings(sync_both(list(con = first, schema = sides$local$schema), "leads", "calls", "last")))
+  })
+  expect_identical(local_views(sides$local), character())
+
+  messages <- sync_both(sides$local, "leads", "calls")
+
+  expect_match(messages, "Kein Download", all = FALSE)
+  expect_identical(rows_of(sides$local, "fresh")$own, 9L)
+})
+
+# A second program that has read the relations in a transaction it has not ended
+local_open_transaction <- function(db, ..., env = parent.frame()) {
+  other <- local_other_session(env)
+  DBI::dbBegin(other)
+  for (name in c(...)) DBI::dbGetQuery(other, glue::glue("SELECT count(*) FROM {db$schema}.{name}"))
+  # A call that waits without an end would block the test run
+  DBI::dbExecute(db$con, "SET statement_timeout = '8s'")
+  other
+}
+
+test_that("a table that another program uses is replaced once that program is done", {
+  sides <- local_older_copies()
+  other <- local_open_transaction(sides$local, "leads")
+  waits <- new.env()
+  waits$n <- 0
+  local_mocked_bindings(pause_for_sync = function() {
+    waits$n <- waits$n + 1
+    if (waits$n == 2) {
+      run_sql(other, sides$local, "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads")
+      DBI::dbCommit(other)
+    }
+  })
+
+  messages <- sync_both(sides$local, "leads")
+
+  expect_identical(waits$n, 2)
+  expect_length(grep("leads cannot be replaced yet, because another program is using it", messages), 1)
+  expect_identical(ref_type(sides$local, "leads"), "uuid")
+  # Created in the transaction that the call waited for
+  expect_identical(local_views(sides$local), "mine")
+})
+
+test_that("Esc while another program uses a table leaves the table and its views as they were", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id FROM {s}.leads")
+  other <- local_open_transaction(sides$local, "mine")
+  local({
+    local_mocked_bindings(pause_for_sync = function() rlang::interrupt())
+    expect_true(is_interrupted(sync_both(sides$local, "leads")))
+  })
+  DBI::dbRollback(other)
+
+  expect_identical(ref_type(sides$local, "leads"), "text")
+  expect_identical(local_views(sides$local), "mine")
+  expect_identical(dropped_definitions(sides$local, "mine"), character())
+
+  sync_both(sides$local, "leads")
+  expect_identical(ref_type(sides$local, "leads"), "uuid")
+})
+
+test_that("a local table in use that is a view on production is kept, and replaced by the next call", {
+  sides <- local_older_copies()
+  run_sql(sides$production, sides$local, "CREATE VIEW {s}.x AS SELECT 5 AS id")
+  run_sql(sides$local$con, sides$local, "CREATE TABLE {s}.x AS SELECT 1 AS id")
+  mark_older_copies(sides$local, "x")
+  other <- local_open_transaction(sides$local, "x")
+
+  messages <- sync_both(sides$local, "x")
+
+  expect_match(messages, "x could not be created here: .*another program is using", all = FALSE)
+  expect_identical(rows_of(sides$local, "x")$id, 1L)
+  DBI::dbRollback(other)
+  sync_both(sides$local, "x")
+  expect_identical(rows_of(sides$local, "x")$id, 5L)
+})
+
+test_that("a view in use does not stop the sync from ending", {
+  sides <- local_older_copies()
+  both_sides(sides, "CREATE VIEW {s}.top AS SELECT 1 AS id")
+  sync_both(sides$local, "calls")
+  other <- local_open_transaction(sides$local, "top")
+  DBI::dbExecute(sides$local$con, "SET lock_timeout = '1min'")
+
+  utils::capture.output(messages <- testthat::capture_messages(
+    postgres_connect(con = sides$local$con, local_dbname = "postgres", force_interactive = TRUE,
+                     needed_tables = paste0(sides$local$schema, ".top"), update_local_tables = TRUE)
+  ))
+
+  expect_match(messages, "top could not be created here: .*lock timeout.*The local view is kept", all = FALSE)
+  # The setting of the user's connection is as before
+  expect_identical(DBI::dbGetQuery(sides$local$con, "SHOW lock_timeout")$lock_timeout, "1min")
+})
+
+test_that("a table that the sync does not replace can be in use", {
+  sides <- local_older_copies()
+  run_sql(sides$local$con, sides$local, "CREATE TABLE {s}.own (id int GENERATED BY DEFAULT AS IDENTITY)",
+          "INSERT INTO {s}.own VALUES (7)")
+  other <- local_open_transaction(sides$local, "own")
+
+  sync_both(sides$local, "leads")
+
+  expect_identical(ref_type(sides$local, "leads"), "uuid")
+  next_id <- DBI::dbGetQuery(other, glue::glue("INSERT INTO {sides$local$schema}.own DEFAULT VALUES RETURNING id"))
+  expect_identical(next_id$id, 8L)
+})
+
+test_that("a local definition is kept when the sync drops production's version of the view once more", {
+  db <- local_test_schema()
+  s <- db$schema
+  run_sql(db$con, db, "CREATE TABLE {s}.t (id int, payload jsonb)", "CREATE TABLE {s}.x AS SELECT 1 AS id")
+  statement <- function(view, query) glue::glue("CREATE OR REPLACE VIEW \"{s}\".\"{view}\" AS SELECT {query}")
+  no_longer_fits <- glue::glue("id FROM {s}.t WHERE payload LIKE 'a'")
+  views <- view_rows(paste0(s, c(".v", ".y")), c(statement("v", no_longer_fits), statement("y", no_longer_fits)))
+  views <- keep_local_definitions(db$con, views)
+  # x is a table here. It becomes a view once y is back, and v, which has production's version by then, reads x
+  views <- add_production_view(views, paste0(s, ".v"), statement("v", glue::glue("id FROM {s}.x")), first = FALSE)
+  views <- add_production_view(views, paste0(s, ".y"), statement("y", "7 AS id"), first = FALSE)
+  views <- add_production_view(views, paste0(s, ".x"), statement("x", glue::glue("id FROM {s}.y")), first = TRUE)
+
+  messages <- testthat::capture_messages(report_views(db$con, restore_local_views(db$con, views)))
+
+  expect_identical(rows_of(db, "v")$id, 7L)
+  expect_match(messages, "v: its local definition no longer fits", all = FALSE)
+  expect_identical(dropped_definitions(db, "v"), as.character(statement("v", no_longer_fits)))
 })
