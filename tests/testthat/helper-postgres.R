@@ -16,8 +16,11 @@ local_test_schema <- function(env = parent.frame()) {
   DBI::dbExecute(con, paste("CREATE SCHEMA", schema))
   withr::defer({
     DBI::dbExecute(con, paste("DROP SCHEMA", schema, "CASCADE"))
-    if (has_local_copy_records(con)) {
-      DBI::dbExecute(con, sprintf("DELETE FROM billomatics_sync.table_copies WHERE table_name LIKE '%s.%%'", schema))
+    for (records in list(c("table_copies", "table_name"), c("dropped_views", "view_name"))) {
+      if (DBI::dbExistsTable(con, DBI::Id(schema = "billomatics_sync", table = records[1]))) {
+        DBI::dbExecute(con, sprintf("DELETE FROM billomatics_sync.%s WHERE %s LIKE '%s.%%'", records[1], records[2],
+                                    schema))
+      }
     }
     DBI::dbDisconnect(con)
   }, envir = env)

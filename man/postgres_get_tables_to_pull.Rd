@@ -37,6 +37,6 @@ Bei \code{update_local_tables = TRUE} werden intelligente Prüfungen durchgefüh
 }
 \details{
 In both modes, a local table that an older version of the sync copied is pulled once more
-(\code{local_copies_to_renew()}).
+(\code{local_copies_to_renew()}), also when only a view in \code{tables} reads it.
 }
 \keyword{internal}

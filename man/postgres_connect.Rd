@@ -40,8 +40,9 @@ Required fields: \code{password}, \code{user}, \code{dbname}, \code{host}, \code
 column
 are checked, and updates occur only when max(updated_at) on server > local or row count differs.
 If \code{FALSE} (default), only missing local tables will be downloaded.
-In both cases a local table that a version before 0.0.0.9209 copied is downloaded once more: those
-copies can miss rows and have other column types than production.}
+In both cases a local table that a version before 0.0.0.9209 copied is downloaded once more, also one
+that only a view in \code{needed_tables} reads: those copies can miss rows and have other column types than
+production.}
 
 \item{ssh_key_path}{Path to the SSH key used to access the production database.}
 
@@ -91,6 +92,9 @@ updating:
 \item Tables are only updated if max(updated_at) differs or row count has changed
 }
 \item Missing or outdated tables will be automatically synchronized from the production environment.
+\item Replacing a table drops the local views that read it; they are created again at the end. A view whose local
+definition no longer fits gets production's one if it is in \code{needed_tables}. The definition of a view that
+cannot be created again is kept in the local table \code{billomatics_sync.dropped_views}.
 }
 }
 \examples{

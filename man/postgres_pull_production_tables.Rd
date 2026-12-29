@@ -43,7 +43,8 @@ into the local DB.}
 If \code{FALSE} (default), it counts as a failed download.}
 }
 \value{
-The SSH key passphrase (\code{ssh_session[[2]]}), so the next call can reuse it. The remote psql calls
+A list with \code{passphrase}, that of the SSH key, so the next call can reuse it. For a view also
+\code{view_sql}, the statement that creates it, and \code{view_tables}, the production tables it reads. The remote psql calls
 connect through application-user's pg service; no production credential is fetched (see \code{remote_psql()}).
 Stops with an error of class \code{billomatics_table_download_failed}, which carries \code{table} and \code{passphrase},
 when the table cannot be downloaded.
@@ -55,7 +56,7 @@ It also loads metadata (like view definitions and SQL functions) if configured.
 }
 \details{
 This function automatically checks whether the requested object is a table or a view. If it's a view,
-the corresponding view definition is retrieved and stored in the local DB.
+the corresponding view definition is retrieved; \code{postgres_connect()} creates it after the last table.
 If it's a table, the data is copied along with its metadata (like column types and keys).
 
 SSH and PostgreSQL sessions are automatically closed after the function completes.
