@@ -39,7 +39,9 @@ Required fields: \code{password}, \code{user}, \code{dbname}, \code{host}, \code
 \item{update_local_tables}{Logical. If \code{TRUE}, tables are intelligently updated: only tables with an \code{updated_at}
 column
 are checked, and updates occur only when max(updated_at) on server > local or row count differs.
-If \code{FALSE} (default), only missing local tables will be downloaded.}
+If \code{FALSE} (default), only missing local tables will be downloaded.
+In both cases a local table that a version before 0.0.0.9209 copied is downloaded once more: those
+copies can miss rows and have other column types than production.}
 
 \item{ssh_key_path}{Path to the SSH key used to access the production database.}
 
@@ -51,8 +53,8 @@ connection.}
 \item{local_password_is_product}{Logical. No longer used: since 0.0.0.9179 the table sync needs no decrypt
 key. Kept so existing calls keep working.}
 
-\item{chunk_size}{Integer. Number of rows to process at once when downloading large tables. Default is \code{10000}.
-Smaller values use less memory but may be slower. Increase for faster transfers if memory allows.}
+\item{chunk_size}{Integer. Number of rows to write into the local table at a time. Default is \code{10000}.
+Smaller values use less memory but may be slower. The download itself goes into a temporary file.}
 
 \item{verbose}{Logical. If \code{TRUE}, shows detailed output including function loading, foreign keys, ID ranges, etc.
 If \code{FALSE} (default), only shows table name and progress bar.}
@@ -99,10 +101,10 @@ updating:
     update_local_tables = FALSE
   )
 
-  # For very large tables, reduce chunk size to use less memory
+  # For tables with very long texts, reduce chunk size to use less memory
   con <- postgres_connect(
     needed_tables = c("raw.large_table"),
-    chunk_size = 10000  # Process 10k rows at a time
+    chunk_size = 1000  # Write 1,000 rows at a time
   )
 
   # Enable verbose output for detailed progress information

@@ -14,6 +14,8 @@
 #'   column
 #'        are checked, and updates occur only when max(updated_at) on server > local or row count differs.
 #'        If `FALSE` (default), only missing local tables will be downloaded.
+#'        In both cases a local table that a version before 0.0.0.9209 copied is downloaded once more: those
+#'        copies can miss rows and have other column types than production.
 #' @param ssh_key_path Path to the SSH key used to access the production database.
 #' @param ssl_cert_path Path to the SSL certificate file for the database connection.
 #' @param local_dbname,local_host,local_port,local_user,local_pw Parameters for configuring the local database
@@ -21,8 +23,8 @@
 #' @param local_password_is_product Logical. No longer used: since 0.0.0.9179 the table sync needs no decrypt
 #'        key. Kept so existing calls keep working.
 #' @param load_in_memory Logical. Currently not used. Default is `FALSE`.
-#' @param chunk_size Integer. Number of rows to process at once when downloading large tables. Default is `10000`.
-#'        Smaller values use less memory but may be slower. Increase for faster transfers if memory allows.
+#' @param chunk_size Integer. Number of rows to write into the local table at a time. Default is `10000`.
+#'        Smaller values use less memory but may be slower. The download itself goes into a temporary file.
 #' @param verbose Logical. If `TRUE`, shows detailed output including function loading, foreign keys, ID ranges, etc.
 #'        If `FALSE` (default), only shows table name and progress bar.
 #' @param path_to_keys_db Character. No longer used: since 0.0.0.9179 the table sync reads no keys database.
@@ -55,10 +57,10 @@
 #'     update_local_tables = FALSE
 #'   )
 #'
-#'   # For very large tables, reduce chunk size to use less memory
+#'   # For tables with very long texts, reduce chunk size to use less memory
 #'   con <- postgres_connect(
 #'     needed_tables = c("raw.large_table"),
-#'     chunk_size = 10000  # Process 10k rows at a time
+#'     chunk_size = 1000  # Write 1,000 rows at a time
 #'   )
 #'
 #'   # Enable verbose output for detailed progress information
@@ -230,7 +232,9 @@ postgres_connect <- function(postgres_keys = NULL,
             preset_ssh_key = results,
             available_tables = available_tables,
             chunk_size = chunk_size,
-            verbose = verbose
+            verbose = verbose,
+            # Without the update check, a table that is only local is no failure: it may not be deployed yet
+            keep_local_only = !update_local_tables
           ),
           billomatics_table_download_failed = function(e) e
         )
@@ -296,6 +300,22 @@ postgres_connect <- function(postgres_keys = NULL,
           if (length(failed) == 0) break
           remaining <- failed
         }
+        # A local definition can fail once a column has its production type, e.g. a cast to text that
+        # PostgreSQL had dropped because the local column was text. Production's definition fits.
+        view_names <- paste0(saved_views$schemaname, ".", saved_views$viewname)
+        for (i in failed[view_names[failed] %in% needed_tables]) {
+          pulled <- tryCatch(
+            postgres_pull_production_tables(
+              table = view_names[i], local_con = con, ssh_key_path = ssh_key_path, load_functions_to_db = FALSE,
+              preset_ssh_key = results, available_tables = available_tables, verbose = verbose,
+              keep_local_only = FALSE
+            ),
+            billomatics_table_download_failed = function(e) e
+          )
+          # A view that production does not have either is reported below
+          if (!inherits(pulled, "billomatics_table_download_failed")) failed <- setdiff(failed, i)
+        }
+
         # Verbliebene Fehler melden
         for (i in remaining) {
           if (i %in% failed) {
@@ -526,7 +546,10 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
 #'   into the local DB.
 #' @param preset_ssh_key Optional string name to select from preconfigured SSH key paths (e.g. `"ci"`).
 #' @param available_tables Character vector of all known tables (optional). Used to assist metadata writing.
-#' @param chunk_size Integer. Number of rows to process at once when downloading the table. Default is `10000`.
+#' @param chunk_size Integer. Number of rows to write into the local table at a time. Default is `10000`.
+#' @param verbose Logical. If `TRUE`, reports each step.
+#' @param keep_local_only Logical. If `TRUE`, a table that exists locally but not on production is kept as it is.
+#'   If `FALSE` (default), it counts as a failed download.
 #'
 #' @return The SSH key passphrase (`ssh_session[[2]]`), so the next call can reuse it. The remote psql calls
 #'   connect through application-user's pg service; no production credential is fetched (see `remote_psql()`).
@@ -549,7 +572,8 @@ postgres_pull_production_tables <- function(table = NULL,
                                             preset_ssh_key = "",
                                             available_tables = c(),
                                             chunk_size = 10000,
-                                            verbose = FALSE) {
+                                            verbose = FALSE,
+                                            keep_local_only = FALSE) {
 
   # postgres_connect() decides the mode (interactive() or force_interactive) before it calls this function
 
@@ -578,36 +602,44 @@ postgres_pull_production_tables <- function(table = NULL,
 
   } else {
 
-    tables_data <- load_postgres_table_via_ssh(table, ssh_session, ssh_key_path = ssh_key_path,
-                                               preset_ssh_key = ssh_session[[2]],
-                                               chunk_size = chunk_size, verbose = verbose)
-    if (is.null(tables_data)) {
-      rlang::abort(sprintf("Table %s could not be downloaded.", table),
-                   class = "billomatics_table_download_failed", table = table, passphrase = ssh_session[[2]])
-    }
-    ssh_session <- tables_data$ssh_session
-
-    # Ziel: lokale PostgreSQL
-    # message("💾 Lade lokale PostgreSQL-Datenbank...")
-
-    # Write tables
     split <- strsplit(table, "\\.")[[1]]
     schema <- split[1]
     table_name <- split[2]
+
+    message(sprintf("\U0001f4e5 %s", table))
+    metadata <- get_table_metadata(table, ssh_session[[1]])
+    missing_on_production <- !is.null(metadata) && nrow(metadata$data_types) == 0
+    if (missing_on_production) {
+      if (keep_local_only && DBI::dbExistsTable(local_con, DBI::Id(schema = schema, table = table_name))) {
+        message(sprintf("\u2139\ufe0f Table %s does not exist on production; the local table is kept.", table))
+        record_local_copy(local_con, table)
+        return(ssh_session[[2]])
+      }
+      message(sprintf("\u274c Table %s does not exist on production", table))
+    }
+
+    # The file can hold personal data, so it is deleted however this function ends
+    table_file <- tempfile("billomatics_copy_", fileext = ".csv")
+    on.exit(unlink(table_file), add = TRUE)
+    # PostgreSQL calculates the generated columns itself and accepts no values for them
+    columns <- setdiff(metadata$data_types$column_name, metadata$generated_columns$column_name)
+    downloaded <- !is.null(metadata) && !missing_on_production &&
+      download_table_via_ssh(table, columns, table_file, ssh_session[[1]])
+    if (!downloaded) {
+      rlang::abort(sprintf("Table %s could not be downloaded.", table),
+                   class = "billomatics_table_download_failed", table = table, passphrase = ssh_session[[2]])
+    }
 
     DBI::dbExecute(local_con, "SET client_min_messages TO WARNING;")
     DBI::dbExecute(local_con, sprintf('CREATE SCHEMA IF NOT EXISTS "%s";', schema))
     DBI::dbExecute(local_con, "SET client_min_messages TO NOTICE;")
 
-    if (verbose) {
-      message(sprintf("\U0001f4e4 Schreibe Tabelle %s nach PostgreSQL (%s.%s)", table, schema, table_name))
-    }
-
+    # Without its record, a table whose writing is interrupted is downloaded again by the next call
+    forget_local_copy(local_con, table)
     write_table_with_metadata(con = local_con, schema = schema, table_name = table_name,
-                              table_data_with_meta = tables_data, available_tables = available_tables,
-                              chunk_size = chunk_size, verbose = verbose)
-    # Identity-Sequenz wird bereits in write_table_with_metadata gesetzt
-    # postgres_restart_identities(con = local_con) ist nicht mehr nötig
+                              table_file = table_file, file_columns = columns, metadata = metadata,
+                              available_tables = available_tables, chunk_size = chunk_size, verbose = verbose)
+    record_local_copy(local_con, table)
 
   }
 
@@ -667,193 +699,132 @@ remote_psql <- function(psql_args) {
   paste('psql "service=studyflix"', psql_args)
 }
 
-#' Download one production table over SSH
+#' Quote names for SQL
 #'
-#' Reads the table's metadata, counts its rows and copies them in chunks with psql over the SSH
-#' session, ordered by the primary key, then converts the columns with `apply_column_types()`. The
-#' session is renewed after every fifth chunk.
+#' @param names Character vector of schema, table or column names.
+#' @return The names in double quotes, each double quote inside a name doubled.
+#' @noRd
+quote_pg_names <- function(names) {
+  # ---- start ---- #
+  as.character(DBI::dbQuoteIdentifier(DBI::ANSI(), names))
+}
+
+#' Quote a fully qualified table name for SQL
+#'
+#' @param table `"schema.table"`.
+#' @return `"schema"."table"`, with the quotes.
+#' @noRd
+quote_pg_table <- function(table) {
+  # ---- start ---- #
+  paste(quote_pg_names(strsplit(table, ".", fixed = TRUE)[[1]]), collapse = ".")
+}
+
+# NULL in a downloaded table file: one control character, which no text value consists of. Every
+# other value is quoted, so an empty string, blanks, "NULL" and "\N" stay what they are.
+null_in_table_file <- "\001"
+
+#' Download the rows of one production table into a file over SSH
+#'
+#' One COPY reads the whole table. A single statement sees the table as it is at its start, so no row
+#' is missing or comes twice when production changes during the download. The file goes to disk as it
+#' arrives: the largest tables do not fit into memory.
 #'
 #' @param table Fully qualified table name, `"schema.table"`.
-#' @param ssh_session `list(session, passphrase)` from `connect_to_studyflix_ssh()`.
-#' @param ssh_key_path,preset_ssh_key Key path and passphrase for renewing the session.
-#' @param chunk_size Rows per chunk.
-#' @param verbose `TRUE` reports each step.
-#' @return `list(data, metadata, ssh_session)`, or `NULL` when a query or a chunk fails.
+#' @param columns Names of the columns to download, in this order.
+#' @param path The file to write: CSV without a header, NULL as `null_in_table_file`. It can hold
+#'   personal data; the caller deletes it.
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @return `TRUE`, or `FALSE` with a message that gives the cause when the download fails.
 #' @noRd
-load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_key_path,
-                                        preset_ssh_key = preset_ssh_key, chunk_size = 10000,
-                                        verbose = FALSE) {
-  if (!verbose) {
-    # Im non-verbose Modus: nur Tabellenname anzeigen
-    message(sprintf("\U0001f4e5 %s", table))
-  } else {
-    message(sprintf("\U0001f4e5 Versuche Tabelle zu laden: %s", table))
+download_table_via_ssh <- function(table, columns, path, ssh_session) {
+  # ---- start ---- #
+  # paste0(), not sprintf(), which cuts a list of columns at 8192 bytes
+  query <- paste0(
+    "COPY (SELECT ", paste(quote_pg_names(columns), collapse = ", "), " FROM ", quote_pg_table(table),
+    ") TO STDOUT WITH (FORMAT csv, FORCE_QUOTE *, NULL E'\\x01', ENCODING 'UTF8');"
+  )
+  # The shell passes a here-document on as it is, so the quotes in the query need no escaping
+  command <- remote_psql(paste0("-X -q -v ON_ERROR_STOP=1 <<'BILLOMATICS_SQL'\n", query, "\nBILLOMATICS_SQL"))
+
+  transfer <- new.env()
+  transfer$bytes <- 0
+  transfer$shown <- 0
+  transfer$errors <- raw()
+
+  copy_to_file <- function() {
+    target <- file(path, open = "wb")
+    on.exit(close(target))
+    ssh::ssh_exec_wait(
+      ssh_session, command,
+      std_out = function(bytes) {
+        writeBin(bytes, target)
+        transfer$bytes <- transfer$bytes + length(bytes)
+        if (transfer$bytes - transfer$shown >= 1e6) {
+          transfer$shown <- transfer$bytes
+          cat(sprintf("\r  \u23f3 %.0f MB", transfer$bytes / 1e6))
+          flush.console()
+        }
+      },
+      std_err = function(bytes) transfer$errors <- c(transfer$errors, bytes)
+    )
   }
-
-  # Metadaten abrufen
-  metadata <- get_table_metadata(table, ssh_session[[1]])
-
-  # ORDER BY Spalte dynamisch bestimmen (Primary Key oder erste Spalte als Fallback)
-  if (!is.null(metadata$primary_keys) && nrow(metadata$primary_keys) > 0) {
-    order_column <- metadata$primary_keys$column_name[1]
-  } else if (!is.null(metadata$data_types) && nrow(metadata$data_types) > 0) {
-    order_column <- metadata$data_types$column_name[1]
-  } else {
-    order_column <- "1"  # PostgreSQL erlaubt ORDER BY Spaltennummer
-  }
-
-  # Zähle zuerst die Zeilen, um zu entscheiden ob Chunking nötig ist
-  count_cmd <- remote_psql(sprintf(
-    '-t -A -c \"SELECT COUNT(*) FROM %s;\" 2>&1; echo \"EXIT_STATUS:$?\"',
-    table
-  ))
-
-  count_result <- ssh::ssh_exec_internal(ssh_session[[1]], count_cmd)
-  output <- rawToChar(count_result$stdout)
-  parts <- strsplit(output, "EXIT_STATUS:")[[1]]
-
-  count_part <- parts[1]
-  status <- as.integer(parts[2])
-
-  # Fehlerbehandlung für COUNT-Abfrage
-  if (status != 0 || grepl("ERROR:", count_part, ignore.case = TRUE)) {
-    error_msg <- trimws(count_part)
-
-    if (grepl("does not exist|existiert nicht|relation.*not found", error_msg, ignore.case = TRUE)) {
-      message(sprintf("\u274c Tabelle %s existiert nicht in der Produktionsdatenbank", table))
-    } else if (grepl("permission denied|Zugriff verweigert", error_msg, ignore.case = TRUE)) {
-      message(sprintf("\u274c Keine Berechtigung f\u00fcr Tabelle %s", table))
-    } else {
-      message(sprintf("\u274c Fehler bei Tabelle %s: %s", table, error_msg))
-    }
-    return(NULL)
-  }
-
-  total_rows <- as.integer(trimws(count_part))
-
-  if (is.na(total_rows) || total_rows == 0) {
-    # Leere Tabelle - einfach leeren DataFrame zurückgeben
-    df <- data.frame(matrix(ncol = nrow(metadata$data_types), nrow = 0))
-    names(df) <- metadata$data_types$column_name
-    df <- apply_column_types(df, metadata$data_types)
-    if (verbose) {
-      message(sprintf("\u2705 Tabelle %s ist leer (0 Zeilen)", table))
-    }
-    return(list(data = df, metadata = metadata, ssh_session = ssh_session))
-  }
-
-  # WICHTIG: Immer Chunking verwenden, auch für kleine Tabellen
-  # rawToChar() kann bei großen Strings zu Memory-Errors führen
-  # Maximal 10 Chunks verwenden - bei großen Tabellen chunk_size entsprechend anpassen
-  max_chunks <- 10
-  num_chunks <- min(max_chunks, ceiling(total_rows / chunk_size))
-  adjusted_chunk_size <- ceiling(total_rows / num_chunks)
-  if (verbose) {
-    message(sprintf("\U0001f4ca Tabelle enth\u00e4lt %d Zeilen - lade in %d Chunks (Chunk-Gr\u00f6\u00dfe: %d)...",
-                    total_rows, num_chunks, adjusted_chunk_size))
-  }
-
-  all_chunks <- list()
-
-  for (chunk_num in seq_len(num_chunks)) {
-    offset <- (chunk_num - 1) * adjusted_chunk_size
-
-    # Progress anzeigen (überschreibend)
-    rows_loaded <- min(offset + adjusted_chunk_size, total_rows)
-    progress_pct <- round(100 * rows_loaded / total_rows)
-    progress_bar_length <- 20
-    filled <- round(progress_bar_length * rows_loaded / total_rows)
-    bar <- paste0(paste(rep("\u2588", filled), collapse = ""),
-                  paste(rep("\u2591", progress_bar_length - filled), collapse = ""))
-
-    cat(sprintf("\r  \u23f3 [%s] %d%% (%d/%d Zeilen)", bar, progress_pct, rows_loaded, total_rows))
-    flush.console()
-
-    # Alle Chunks bekommen HEADER - wir filtern später beim Lesen
-    # Befehl für SSH-psql mit LIMIT und OFFSET
-    # Wichtig: ORDER BY Primary Key um sicherzustellen, dass LIMIT/OFFSET konsistent ist
-    # NULL is exported as \N, so it differs from an empty string, which CSV writes as an empty field
-    cmd <- remote_psql(sprintf(
-      paste0(
-        '-c \"\\\\copy (SELECT * FROM %s ORDER BY %s LIMIT %d OFFSET %d) ',
-        'TO STDOUT WITH (FORMAT CSV, HEADER true, NULL \'\\\\N\')\" 2>&1; echo \"EXIT_STATUS:$?\"'
-      ),
-      table, order_column, adjusted_chunk_size, offset
-    ))
-
-    result <- ssh::ssh_exec_internal(ssh_session[[1]], cmd)
-    output <- rawToChar(result$stdout)
-    parts <- strsplit(output, "EXIT_STATUS:")[[1]]
-
-    data_part <- parts[1]
-    status <- as.integer(parts[2])
-
-    # Fehlerbehandlung
-    if (status != 0 ||
-          (grepl("error", data_part, ignore.case = TRUE) && grepl("^ERROR:", output, ignore.case = TRUE))) {
-      error_msg <- if (grepl("error", data_part, ignore.case = TRUE)) data_part else "Unbekannter Fehler"
-      message(sprintf("\u274c Fehler bei Chunk %d: %s", chunk_num, error_msg))
-      return(NULL)
-    }
-
-    # Chunk einlesen - alle haben Header
-    # \N is NULL and an empty field is an empty string. A text value that is literally \N arrives
-    # quoted, but read.csv reads it as NA too.
-    # "NA" ist ein String und sollte NICHT als NULL interpretiert werden!
-    # WICHTIG: colClasses = "character" verhindert automatische Typ-Konvertierung
-    # (z.B. führende Nullen bei Tel-Nummern würden sonst verloren gehen)
-    # check.names = FALSE keeps the column names as they are ("Order ID", "_airbyte_raw_id").
-    # blank.lines.skip = FALSE keeps a one-column table's empty strings, which are empty lines;
-    # psql's last newline is dropped, as read.csv would read it as one more empty line.
-    chunk_df <- tryCatch({
-      utils::read.csv(text = sub("\r?\n$", "", data_part), stringsAsFactors = FALSE, header = TRUE,
-                      na.strings = c("\\N"), colClasses = "character",
-                      check.names = FALSE, blank.lines.skip = FALSE)
-    }, error = function(e) {
-      message(sprintf("\u274c Fehler beim Parsen von Chunk %d: %s", chunk_num, e$message))
-      return(NULL)
-    })
-
-    if (is.null(chunk_df)) return(NULL)
-
-    all_chunks[[chunk_num]] <- chunk_df
-
-    # Speicher freigeben nach jedem Chunk
-    gc(verbose = FALSE)
-
-    # SSH-Session erneuern nach jedem 5. Chunk um Buffer-Probleme zu vermeiden
-    if (chunk_num %% 5 == 0 && chunk_num < num_chunks) {
-      ssh::ssh_disconnect(ssh_session[[1]])
-      Sys.sleep(1)  # Kurze Pause
-      ssh_session <- connect_to_studyflix_ssh(ssh_key_path = ssh_key_path, preset_ssh_key = preset_ssh_key)
-    }
-  }
-
-  # Neue Zeile nach Progress-Bar
-  cat("\n")
-
-  # Alle Chunks zusammenfügen und Typen anwenden
-  if (verbose) {
-    message("\U0001f517 F\u00fcge Chunks zusammen...")
-  }
-  df <- tryCatch({
-    combined_df <- do.call(rbind, all_chunks)
-    # Typen auf kombinierten DataFrame anwenden (mit robuster Fehlerbehandlung)
-    combined_df <- apply_column_types(combined_df, metadata$data_types)
-    as.data.frame(combined_df, stringsAsFactors = FALSE)
-  }, error = function(e) {
-    message(sprintf("\u274c Fehler beim Zusammenf\u00fcgen der Chunks: %s", e$message))
-    return(NULL)
+  status <- tryCatch(copy_to_file(), error = function(e) {
+    transfer$errors <- c(transfer$errors, charToRaw(conditionMessage(e)))
+    -1L
   })
+  if (transfer$shown > 0) cat("\n")
 
-  if (!is.null(df)) {
-    if (verbose) {
-      message(sprintf("\u2705 Tabelle %s erfolgreich geladen (%d Zeilen)", table, nrow(df)))
-    }
-    return(list(data = df, metadata = metadata, ssh_session = ssh_session))
-  } else {
-    return(NULL)
+  # Only an explicit 0 is a success: without an exit status, after a broken connection, ssh gives -1 or NULL
+  if (!identical(status, 0L)) {
+    cause <- trimws(rawToChar(transfer$errors))
+    message(sprintf("\u274c Table %s could not be downloaded: %s", table,
+                    if (nzchar(cause)) cause else "the connection ended early"))
+    return(FALSE)
   }
+  # A full disk cuts the file short without an error
+  if (file.size(path) != transfer$bytes) {
+    message(sprintf("\u274c Table %s could not be downloaded: only %.0f of %.0f bytes fit into the temporary folder %s",
+                    table, file.size(path), transfer$bytes, dirname(path)))
+    return(FALSE)
+  }
+  TRUE
+}
+
+#' Write a downloaded table file into its local table
+#'
+#' The values stay text in R. PostgreSQL converts them to the types of the columns, so nothing is
+#' rounded or cut on the way.
+#'
+#' @param con Local DBI connection.
+#' @param schema,table_name The local table; it exists and has the columns.
+#' @param path The file from `download_table_via_ssh()`.
+#' @param columns Names of the file's columns, in its order.
+#' @param chunk_size Rows to read and write at a time.
+#' @return The number of rows written. Stops, naming the table, when a row cannot be read or written.
+#' @noRd
+append_table_file <- function(con, schema, table_name, path, columns, chunk_size = 10000) {
+  # ---- start ---- #
+  written <- new.env()
+  written$rows <- 0
+
+  write_rows <- function(rows, position) {
+    if (nrow(readr::problems(rows)) > 0) stop("a row of the downloaded file does not have one value per column")
+    DBI::dbAppendTable(con, DBI::Id(schema = schema, table = table_name), as.data.frame(rows))
+    written$rows <- written$rows + nrow(rows)
+    TRUE # readr stops reading at FALSE
+  }
+  tryCatch(
+    readr::read_csv_chunked(
+      path, callback = readr::SideEffectChunkCallback$new(write_rows), chunk_size = chunk_size,
+      col_names = columns, col_types = readr::cols(.default = readr::col_character()),
+      na = null_in_table_file, trim_ws = FALSE, skip_empty_rows = FALSE, progress = FALSE
+    ),
+    error = function(e) {
+      stop(sprintf("Table %s.%s could not be written, %.0f rows were: %s",
+                   schema, table_name, written$rows, conditionMessage(e)), call. = FALSE)
+    }
+  )
+  written$rows
 }
 
 #' Whether a production table is a view
@@ -930,26 +901,28 @@ postgres_restart_identities <- function(con) {
 #'
 #' Drops and recreates the table from the production metadata: identity column and primary key,
 #' foreign keys to tables of this run, NOT NULL, defaults, indexes, comments, check constraints and
-#' triggers. Then writes the rows in chunks and sets the identity sequence after the highest id.
+#' triggers. Then writes the rows and sets the identity sequence after the highest id.
 #'
 #' @param con Local DBI connection.
 #' @param schema,table_name Target schema and table.
-#' @param table_data_with_meta `list(data, metadata, ...)` from `load_postgres_table_via_ssh()`.
+#' @param table_file The rows, a file from `download_table_via_ssh()`.
+#' @param file_columns Names of the file's columns, in its order: all but the generated ones.
+#' @param metadata The table's metadata from `get_table_metadata()`.
 #' @param available_tables Tables of this run, `"schema.table"`; a foreign key to any other table is
 #'   skipped.
-#' @param chunk_size Rows per insert batch.
+#' @param chunk_size Rows to write at a time.
 #' @param verbose `TRUE` reports each step.
-#' @return `NULL`; called for its effect on the local database. Stops when a batch fails to write.
+#' @return `NULL`; called for its effect on the local database. Stops when rows fail to write.
 #' @noRd
-write_table_with_metadata <- function(con, schema, table_name, table_data_with_meta, available_tables,
-                                      chunk_size = 10000, verbose = FALSE) {
+write_table_with_metadata <- function(con, schema, table_name, table_file, file_columns, metadata,
+                                      available_tables, chunk_size = 10000, verbose = FALSE) {
 
   DBI::dbExecute(con, "SET client_min_messages TO WARNING;")
-  drop_table_query <- sprintf("DROP TABLE IF EXISTS %s.%s CASCADE;", schema, table_name)
-  res <- DBI::dbExecute(con, drop_table_query)
+  DBI::dbExecute(con, sprintf("DROP TABLE IF EXISTS %s.%s CASCADE;", DBI::dbQuoteIdentifier(con, schema),
+                              DBI::dbQuoteIdentifier(con, table_name)))
   DBI::dbExecute(con, "SET client_min_messages TO NOTICE;")
 
-  meta <- table_data_with_meta$metadata
+  meta <- metadata
 
   # Beispiel: identity_columns ist ein data.frame mit Spalten, die Identity bekommen sollen
   if (!is.null(meta$identity_keys) && nrow(meta$identity_keys) > 0) {
@@ -959,10 +932,9 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     col_name <- NULL
   }
 
-  sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0, , drop = FALSE], schema = schema,
-                                         table_name = table_name, id_col = col_name,
-                                         generated_cols = meta$generated_columns,
-                                         data_types = meta$data_types)
+  sql <- generate_pg_create_table_simple(con, schema = schema, table_name = table_name,
+                                         data_types = meta$data_types, id_col = col_name,
+                                         generated_cols = meta$generated_columns)
   DBI::dbExecute(con, sql)
 
   # Collect metadata
@@ -1161,10 +1133,6 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       # Spalten- und Tabellennamen quoten
       col_quoted <- DBI::dbQuoteIdentifier(con, col)
 
-      # Remove type casts (e.g., ::timestamp, ::regclass) from default values
-      # This regex removes everything from :: to the end of the word
-      default <- gsub("::[a-zA-Z_ ]+", "", default)
-
       # Default-Wert roh in SQL einfügen (kein quoting!)
       # Use DBI::SQL() to prevent glue_sql from escaping the default value
       default_sql <- DBI::SQL(default)
@@ -1304,143 +1272,40 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     }
   }
 
-  # Write data in chunks to avoid memory issues
-  total_rows <- nrow(table_data_with_meta$data)
-
-  if (total_rows == 0) {
-    if (verbose) {
-      message("  \u26a0\ufe0f Keine Daten zum Schreiben vorhanden")
-    }
-    set_serial_sequences()
-    return(NULL)
+  # The identity column accepts the ids from production (GENERATED BY DEFAULT); its sequence continues
+  # after the highest one
+  set_identity_sequence <- function() {
+    if (is.null(col_name)) return(invisible(NULL))
+    id_quoted <- DBI::dbQuoteIdentifier(con, col_name)
+    DBI::dbGetQuery(con, sprintf(
+      "SELECT setval(pg_get_serial_sequence(%s, %s), GREATEST(MAX(%s), 1), COALESCE(MAX(%s) >= 1, FALSE)) FROM %s.%s",
+      DBI::dbQuoteString(con, paste0(schema_quoted, ".", table_name_quoted)), DBI::dbQuoteString(con, col_name),
+      id_quoted, id_quoted, schema_quoted, table_name_quoted
+    ))
+    invisible(NULL)
   }
 
-  # WICHTIG: GENERATED COLUMNS müssen aus den Daten entfernt werden
-  # PostgreSQL berechnet diese automatisch und erlaubt keine manuellen Werte
-  if (!is.null(meta$generated_columns) && nrow(meta$generated_columns) > 0) {
-    gen_col_names <- meta$generated_columns$column_name
-    # Entferne alle GENERATED COLUMNS aus dem DataFrame
-    table_data_with_meta$data <-
-      table_data_with_meta$data[, !names(table_data_with_meta$data) %in% gen_col_names, drop = FALSE]
-    if (verbose) {
-      message(sprintf("  \U0001f527 %d GENERATED COLUMNS entfernt (werden automatisch berechnet)",
-                      length(gen_col_names)))
-    }
-  }
+  rows <- append_table_file(con, schema, table_name, table_file, file_columns, chunk_size = chunk_size)
+  if (verbose) message(sprintf("\u2705 %s.%s: %.0f rows written", schema, table_name, rows))
 
-  # Die Tabelle wurde bereits mit GENERATED BY DEFAULT AS IDENTITY erstellt,
-  # daher können wir existierende IDs direkt einfügen
-  # Aber: wir müssen die Identity-Sequenz vorab setzen, damit sie nicht mit den Daten kollidiert
-  if (!is.null(col_name) && col_name %in% names(table_data_with_meta$data)) {
-    # Prüfe auf Duplikate in den Daten
-    id_values <- table_data_with_meta$data[[col_name]]
-    duplicated_ids <- id_values[duplicated(id_values)]
-    if (length(duplicated_ids) > 0 && verbose) {
-      message(sprintf("  \u26a0\ufe0f WARNUNG: %d doppelte IDs in den Daten gefunden!", length(duplicated_ids)))
-      message(sprintf("  Beispiele: %s", paste(head(duplicated_ids, 5), collapse = ", ")))
-      message("  \u2192 Die Daten aus der Produktion enthalten bereits Duplikate!")
-    }
-
-    max_id <- max(id_values, na.rm = TRUE)
-    min_id <- min(id_values, na.rm = TRUE)
-    if (verbose) {
-      message(sprintf("  \U0001f4ca ID-Range: %s bis %s (%d Zeilen)", min_id, max_id, total_rows))
-    }
-
-    # WICHTIG: Sortiere die Daten nach ID, um sicherzustellen, dass jede ID nur in einem Chunk ist
-    # (Verhindert Duplikate über Chunk-Grenzen hinweg)
-    if (!is.unsorted(id_values)) {
-      if (verbose) {
-        message("  \u2713 Daten sind bereits nach ID sortiert")
-      }
-    } else {
-      if (verbose) {
-        message("  \U0001f504 Sortiere Daten nach ID f\u00fcr sichere Chunk-Verarbeitung...")
-      }
-      table_data_with_meta$data <- table_data_with_meta$data[order(table_data_with_meta$data[[col_name]]), ]
-    }
-
-    if (!is.na(max_id) && max_id > 0) {
-      # Nutze die gleiche Logik wie postgres_restart_identities()
-      # Setze die Identity-Sequenz auf MAX(id) + 1
-      tryCatch({
-        alter_qry <- sprintf("ALTER TABLE %s.%s ALTER COLUMN %s RESTART WITH %s",
-                             DBI::dbQuoteIdentifier(con, schema),
-                             DBI::dbQuoteIdentifier(con, table_name),
-                             DBI::dbQuoteIdentifier(con, col_name),
-                             as.character(max_id + 1))
-        DBI::dbExecute(con, alter_qry)
-        if (verbose) {
-          message(sprintf("  \U0001f522 Identity-Sequenz auf %s gesetzt (h\u00f6chste ID + 1)", max_id + 1))
-        }
-      }, error = function(e) {
-        if (verbose) {
-          message("  \u26a0\ufe0f Konnte Identity-Sequenz nicht vorab setzen: ", e$message)
-        }
-      })
-    }
-  }
-
-  if (total_rows <= chunk_size) {
-    # Small table - write in one go
-    DBI::dbAppendTable(
-      conn = con,
-      name = DBI::Id(schema = schema, table = table_name),
-      value = table_data_with_meta$data
-    )
-  } else {
-    # Large table - write in chunks
-    num_chunks <- ceiling(total_rows / chunk_size)
-    if (verbose) {
-      message(sprintf("  \U0001f4dd Schreibe %d Zeilen in %d Batches...", total_rows, num_chunks))
-    }
-
-    # Verwende dbWriteTable mit append=TRUE statt dbAppendTable
-    # dbWriteTable respektiert GENERATED BY DEFAULT besser
-    for (chunk_num in seq_len(num_chunks)) {
-      start_idx <- (chunk_num - 1) * chunk_size + 1
-      end_idx <- min(chunk_num * chunk_size, total_rows)
-
-      chunk_data <- table_data_with_meta$data[start_idx:end_idx, , drop = FALSE]
-
-      tryCatch({
-        DBI::dbWriteTable(
-          conn = con,
-          name = DBI::Id(schema = schema, table = table_name),
-          value = chunk_data,
-          append = TRUE,
-          row.names = FALSE
-        )
-        if (verbose && (chunk_num %% 5 == 0 || chunk_num == num_chunks)) {
-          message(sprintf("    \u2713 Batch %d/%d geschrieben (%d Zeilen)", chunk_num, num_chunks, end_idx))
-        }
-      }, error = function(e) {
-        stop(sprintf("Fehler beim Schreiben von Batch %d: %s", chunk_num, e$message))
-      })
-
-      # Speicher freigeben nach jedem Chunk
-      gc(verbose = FALSE)
-    }
-  }
-
+  set_identity_sequence()
   set_serial_sequences()
   return(NULL)
 }
 
-#' The CREATE TABLE statement for a data frame
+#' The CREATE TABLE statement for a production table
 #'
 #' @param con DBI connection, for quoting identifiers.
-#' @param df Data frame whose columns become the table's columns; its rows are not used.
 #' @param schema Schema, or `NULL` for none.
 #' @param table_name Table name.
-#' @param id_col Column created as `BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`, or `NULL`.
+#' @param data_types The columns in order (column_name, data_type), with the types as production spells
+#'   them, e.g. `numeric(12,2)` or `text[]`.
+#' @param id_col Column created as `GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`, or `NULL`.
 #' @param generated_cols Generated columns (column_name, generation_expression), or `NULL`.
-#' @param data_types Column types from the production metadata; a column without one gets a type
-#'   from its R class.
 #' @return The SQL statement, a character string.
 #' @noRd
-generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, id_col = NULL,
-                                            generated_cols = NULL, data_types = NULL) {
+generate_pg_create_table_simple <- function(con, schema = NULL, table_name, data_types, id_col = NULL,
+                                            generated_cols = NULL) {
 
   full_table_name <- if (!is.null(schema)) {
     paste0(DBI::dbQuoteIdentifier(con, schema), ".", DBI::dbQuoteIdentifier(con, table_name))
@@ -1448,50 +1313,10 @@ generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, 
     DBI::dbQuoteIdentifier(con, table_name)
   }
 
-  # Hilfsfunktion: R-Typ → Postgres-Typ (umgekehrtes Mapping)
-  r_to_pg <- function(x, col_name = NULL) {
-    # If we have metadata with udt_name, use it for exact type mapping
-    if (!is.null(data_types) && !is.null(col_name)) {
-      type_info <- data_types[data_types$column_name == col_name, ]
-      if (nrow(type_info) > 0 && "udt_name" %in% names(type_info)) {
-        udt <- type_info$udt_name[1]
-        # Map PostgreSQL udt_name to SQL type
-        if (udt == "timestamptz") {
-          return("TIMESTAMP WITH TIME ZONE")
-        } else if (udt == "timestamp") {
-          return("TIMESTAMP WITHOUT TIME ZONE")
-        } else if (udt == "timetz") {
-          return("TIME WITH TIME ZONE")
-        } else if (udt == "time") {
-          return("TIME WITHOUT TIME ZONE")
-        }
-        # For other types, continue with R type inference below
-      }
-    }
+  col_defs <- vapply(seq_len(nrow(data_types)), function(i) {
+    col <- data_types$column_name[i]
+    col_and_type <- paste(DBI::dbQuoteIdentifier(con, col), data_types$data_type[i])
 
-    # Fallback: Prüfe Klassen
-    if (inherits(x, "integer")) {
-      "INTEGER"
-    } else if (inherits(x, "integer64")) {
-      "BIGINT"
-    } else if (inherits(x, "numeric")) {
-      "DOUBLE PRECISION"
-    } else if (inherits(x, "logical")) {
-      "BOOLEAN"
-    } else if (inherits(x, "Date")) {
-      "DATE"
-    } else if (inherits(x, "POSIXct") || inherits(x, "POSIXlt")) {
-      "TIMESTAMP WITHOUT TIME ZONE"  # Fallback if no metadata available
-    } else if (inherits(x, "hms")) {
-      "TIME WITHOUT TIME ZONE"
-    } else {
-      "TEXT"
-    }
-  }
-
-  cols <- names(df)
-
-  col_defs <- sapply(cols, function(col) {
     # Prüfe ob Spalte eine GENERATED COLUMN ist
     is_generated <- FALSE
     gen_expr <- NULL
@@ -1505,16 +1330,14 @@ generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, 
 
     if (is_generated) {
       # GENERATED COLUMN
-      pg_type <- r_to_pg(df[[col]], col_name = col)
-      paste0("\"", col, "\" ", pg_type, " GENERATED ALWAYS AS (", gen_expr, ") STORED")
+      paste0(col_and_type, " GENERATED ALWAYS AS (", gen_expr, ") STORED")
     } else if (!is.null(id_col) && col == id_col) {
       # BY DEFAULT erlaubt das Einfügen von existierenden IDs aus der Produktion
-      paste0("\"", col, "\" BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
+      paste(col_and_type, "GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
     } else {
-      pg_type <- r_to_pg(df[[col]], col_name = col)
-      paste0("\"", col, "\" ", pg_type)
+      col_and_type
     }
-  }, USE.NAMES = FALSE)
+  }, character(1))
 
   sql <- paste0(
     "CREATE TABLE ", full_table_name, " (\n  ",
@@ -1871,36 +1694,25 @@ get_table_metadata <- function(table, ssh_session) {
 
   # Error Handling
   tryCatch({
-    # Data Types - use udt_name to distinguish timestamp vs timestamptz
+    # The columns with their exact types, e.g. numeric(12,2) or text[]. From pg_catalog, because
+    # information_schema leaves out a type's length and precision and has no materialized views.
     data_type_query <- sprintf("
-      SELECT column_name, data_type, udt_name
-      FROM information_schema.columns
-      WHERE table_name = '%s' AND table_schema = '%s';", table_name, schema)
+      SELECT a.attname AS column_name,
+             pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON a.attrelid = c.oid
+      JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
+      WHERE c.relname = '%s'
+        AND n.nspname = '%s'
+        AND a.attnum > 0
+        AND NOT a.attisdropped
+      ORDER BY a.attnum;", table_name, schema)
     data_types <- execute_psql_query(data_type_query, ssh_session)
-
-    # Fallback für Materialized Views (nicht in information_schema enthalten)
-    if (is.null(data_types) || nrow(data_types) == 0) {
-      pg_catalog_type_query <- sprintf("
-        SELECT a.attname AS column_name,
-               pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
-               t.typname AS udt_name
-        FROM pg_catalog.pg_attribute a
-        JOIN pg_catalog.pg_class c ON a.attrelid = c.oid
-        JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
-        JOIN pg_catalog.pg_type t ON a.atttypid = t.oid
-        WHERE c.relname = '%s'
-          AND n.nspname = '%s'
-          AND a.attnum > 0
-          AND NOT a.attisdropped
-        ORDER BY a.attnum;", table_name, schema)
-      data_types <- execute_psql_query(pg_catalog_type_query, ssh_session)
-    }
 
     # Primary keys, foreign keys and unique constraints come from pg_catalog.
     # information_schema shows them only on tables where the role holds a
     # privilege other than SELECT, so the read-only sync role would get none
-    # (checked 21.10.2026: 0 of raw's 126 primary keys). The PK also orders the
-    # chunked pulls in load_postgres_table_via_ssh().
+    # (checked 21.10.2026: 0 of raw's 126 primary keys).
 
     # Abfrage nur für Primary Keys (über constraint_type, nicht Namenskonvention)
     pk_query <- sprintf("
@@ -2139,98 +1951,82 @@ parse_column_data_types <- function(raw_output_string) {
   return(parsed)
 }
 
-#' Convert text columns to the R types of their PostgreSQL types
+# The version of the way the sync copies a table. Raise it when a change makes the copies that already
+# exist locally wrong: each of them is then downloaded once more. Copies made before 0.0.0.9209 have no
+# record at all; they can miss rows and have other column types than production.
+local_copy_version <- 1L
+
+#' Record that a local table was copied by this version of the sync
 #'
-#' @param df Data frame with the columns as text, as read from psql's CSV.
-#' @param type_info Data frame with column_name, data_type and, when available, udt_name.
-#' @return df with each listed column converted; timestamps are read as UTC. A column of an
-#'   unknown type, or one that fails to convert, stays text.
+#' The records are in the local database, in `billomatics_sync.table_copies`.
+#'
+#' @param con Local DBI connection.
+#' @param table Fully qualified table name, `"schema.table"`.
+#' @return `invisible(NULL)`; called for its effect.
 #' @noRd
-apply_column_types <- function(df, type_info) {
-  for (i in seq_len(nrow(type_info))) {
-
-    col <- type_info$column_name[i]
-    # Use udt_name if available (more precise), fallback to data_type
-    type <- if ("udt_name" %in% names(type_info) && !is.na(type_info$udt_name[i])) {
-      type_info$udt_name[i]
-    } else {
-      type_info$data_type[i]
-    }
-
-    if (!col %in% names(df)) next
-
-    raw_values <- df[[col]]
-    # WICHTIG: NULL-Werte werden bereits beim CSV-Import erkannt (na.strings = c("\\N"))
-    # Hier findet KEINE String-zu-NULL-Konvertierung mehr statt!
-    # Alle Strings (auch "", "NULL", "NA", "NaN") bleiben erhalten.
-
-    # Konvertierung mit Fehlerbehandlung - bei Fehler bleiben Werte als character
-    df[[col]] <- tryCatch({
-      switch(type,
-        "text" = as.character(raw_values),
-        "varchar" = as.character(raw_values),
-        "char" = as.character(raw_values),
-        "integer" = as.integer(raw_values),
-        "int4" = as.integer(raw_values),
-        "bigint" = bit64::as.integer64(raw_values),
-        "int8" = bit64::as.integer64(raw_values),
-        "smallint" = as.integer(raw_values),
-        "int2" = as.integer(raw_values),
-        "numeric" = as.numeric(raw_values),
-        "decimal" = as.numeric(raw_values),
-        "real" = as.numeric(raw_values),
-        "float4" = as.numeric(raw_values),
-        "double precision" = as.numeric(raw_values),
-        "float8" = as.numeric(raw_values),
-        "bool" = ifelse(raw_values %in% c("t", "f", "true", "false", "TRUE", "FALSE"),
-                        tolower(raw_values) %in% c("t", "true"), NA),
-        "boolean" = ifelse(raw_values %in% c("t", "f", "true", "false", "TRUE", "FALSE"),
-                           tolower(raw_values) %in% c("t", "true"), NA),
-        "timestamp" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
-          "%Y-%m-%d %H:%M:%S",
-          "%Y-%m-%dT%H:%M:%S",
-          "%Y-%m-%d"
-        )),
-        "timestamp without time zone" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
-          "%Y-%m-%d %H:%M:%S",
-          "%Y-%m-%dT%H:%M:%S",
-          "%Y-%m-%d"
-        )),
-        "timestamptz" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
-          "%Y-%m-%d %H:%M:%S%z",
-          "%Y-%m-%dT%H:%M:%S%z",
-          "%Y-%m-%d %H:%M:%S",
-          "%Y-%m-%dT%H:%M:%S"
-        )),
-        "timestamp with time zone" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
-          "%Y-%m-%d %H:%M:%S%z",
-          "%Y-%m-%dT%H:%M:%S%z",
-          "%Y-%m-%d %H:%M:%S",
-          "%Y-%m-%dT%H:%M:%S"
-        )),
-        # psql sends a date as "YYYY-MM-DD" text (an empty table gives an all-NA column): tz has no effect
-        "date" = as.Date(raw_values), # nolint: as_date_tz_linter.
-        "time" = hms::as_hms(raw_values),
-        "time without time zone" = hms::as_hms(raw_values),
-        "timetz" = hms::as_hms(raw_values),
-        "json" = raw_values,  # optional: jsonlite::fromJSON(raw_values)
-        "jsonb" = raw_values,
-        "uuid" = as.character(raw_values),
-        "bytea" = raw_values,  # falls gewünscht: base64decode oder raw
-        {
-          message(glue::glue("Unbekannter Datentyp: {type}, wird als character behandelt."))
-          as.character(raw_values)
-        }
-      )
-    }, error = function(e) {
-      # Bei Konvertierungsfehler: Werte als character belassen
-      message(sprintf(paste0("\u26a0\ufe0f Fehler bei Konvertierung von Spalte '%s' zu Typ '%s': %s - ",
-                             "Spalte bleibt als character"),
-                      col, type, e$message))
-      as.character(raw_values)
-    })
+record_local_copy <- function(con, table) {
+  # ---- start ---- #
+  if (!has_local_copy_records(con)) {
+    DBI::dbExecute(con, "CREATE SCHEMA IF NOT EXISTS billomatics_sync")
+    DBI::dbExecute(con, paste(
+      "CREATE TABLE IF NOT EXISTS billomatics_sync.table_copies (table_name text PRIMARY KEY,",
+      "copy_version integer NOT NULL, copied_at timestamptz NOT NULL)"
+    ))
   }
-  return(df)
+  DBI::dbExecute(con, sprintf(
+    paste(
+      "INSERT INTO billomatics_sync.table_copies (table_name, copy_version, copied_at) VALUES (%s, %d, now())",
+      "ON CONFLICT (table_name) DO UPDATE SET copy_version = EXCLUDED.copy_version, copied_at = EXCLUDED.copied_at"
+    ),
+    DBI::dbQuoteString(con, table), local_copy_version
+  ))
+  invisible(NULL)
+}
+
+#' Remove the record of a local table's copy
+#'
+#' @param con Local DBI connection.
+#' @param table Fully qualified table name, `"schema.table"`.
+#' @return `invisible(NULL)`; called for its effect.
+#' @noRd
+forget_local_copy <- function(con, table) {
+  # ---- start ---- #
+  if (has_local_copy_records(con)) {
+    DBI::dbExecute(con, sprintf("DELETE FROM billomatics_sync.table_copies WHERE table_name = %s",
+                                DBI::dbQuoteString(con, table)))
+  }
+  invisible(NULL)
+}
+
+#' Whether the local database has the table with the records of the copies
+#'
+#' @param con Local DBI connection.
+#' @return `TRUE` or `FALSE`.
+#' @noRd
+has_local_copy_records <- function(con) {
+  # ---- start ---- #
+  DBI::dbExistsTable(con, DBI::Id(schema = "billomatics_sync", table = "table_copies"))
+}
+
+#' The local tables that this version of the sync has not copied
+#'
+#' @param con Local DBI connection.
+#' @param tables Fully qualified table names, `"schema.table"`.
+#' @return Those of `tables` that exist locally as a table, not as a view, and have no record of a copy
+#'   by the current `local_copy_version`: copied by an older version, or interrupted while written.
+#' @noRd
+local_copies_to_renew <- function(con, tables) {
+  # ---- start ---- #
+  local_tables <- DBI::dbGetQuery(con, "
+    SELECT table_schema || '.' || table_name AS full_table_name
+    FROM information_schema.tables
+    WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('information_schema', 'pg_catalog')
+  ")$full_table_name
+  recorded <- if (has_local_copy_records(con)) {
+    DBI::dbGetQuery(con, sprintf("SELECT table_name FROM billomatics_sync.table_copies WHERE copy_version >= %d",
+                                 local_copy_version))$table_name
+  }
+  setdiff(intersect(tables, local_tables), recorded)
 }
 
 #' Ermittelt Tabellen, die aus der Produktion gezogen werden müssen
@@ -2240,6 +2036,9 @@ apply_column_types <- function(df, type_info) {
 #' Bei `update_local_tables = TRUE` werden intelligente Prüfungen durchgeführt (falls SSH-Verbindung verfügbar):
 #' - Tabellen ohne `updated_at` Spalte werden übersprungen
 #' - Tabellen werden nur aktualisiert wenn max(updated_at) oder Zeilenanzahl unterschiedlich
+#'
+#' In both modes, a local table that an older version of the sync copied is pulled once more
+#' (`local_copies_to_renew()`).
 #'
 #' @param tables Ein Character-Vektor mit vollqualifizierten Tabellennamen im Format `"schema.tabelle"`.
 #' @param con Ein PostgreSQL-Verbindungsobjekt zur lokalen Datenbank.
@@ -2254,6 +2053,14 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
                                         ssh_session = NULL,
                                         verbose = FALSE) {
 
+  copies_to_renew <- local_copies_to_renew(con, tables)
+  if (length(copies_to_renew) > 0) {
+    message(sprintf(paste(
+      "\U0001f504 %d local table(s) were copied by an older version of Billomatics, or not completely,",
+      "and are downloaded once more: %s"
+    ), length(copies_to_renew), paste(copies_to_renew, collapse = ", ")))
+  }
+
   # Bei update_local_tables = FALSE: Nur fehlende Tabellen laden
   if (!update_local_tables) {
     # Tabellen in der lokalen DB abfragen
@@ -2266,8 +2073,7 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
       "
     )$full_table_name
 
-    missing_tables <- tables[!tables %in% existing_tables]
-    return(missing_tables)
+    return(tables[!tables %in% existing_tables | tables %in% copies_to_renew])
   }
 
   # Bei update_local_tables = TRUE mit SSH-Verbindung: Intelligente Prüfung
@@ -2276,7 +2082,7 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
 
     # Batched check für alle Tabellen (5*N SSH-Queries → 2-3 SSH-Queries)
     needs_update_list <- check_tables_needs_update_batched(
-      tables = tables,
+      tables = setdiff(tables, copies_to_renew),
       local_con = con,
       ssh_session = ssh_session,
       verbose = FALSE
@@ -2284,7 +2090,9 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
 
     # Ausgabe und Filterung
     for (table in tables) {
-      if (needs_update_list[[table]]) {
+      if (table %in% copies_to_renew) {
+        tables_to_update <- c(tables_to_update, table)
+      } else if (needs_update_list[[table]]) {
         tables_to_update <- c(tables_to_update, table)
         message("\u2713 ", table, " wird aktualisiert (\u00c4nderungen erkannt)")
       } else {
@@ -2663,8 +2471,8 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
       DBI::dbGetQuery(
         local_con,
         sprintf(
-          "SELECT COALESCE(MAX(updated_at), '1970-01-01'::timestamp) as max_updated, COUNT(*) as row_count FROM %s.%s",
-          schema, table_name
+          "SELECT COALESCE(MAX(updated_at), '1970-01-01'::timestamp) as max_updated, COUNT(*) as row_count FROM %s",
+          quote_pg_table(table)
         )
       )
     }, error = function(e) {
@@ -2768,7 +2576,8 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
         "SELECT '%s' as full_table, COALESCE(MAX(updated_at), '1970-01-01'::timestamp)::text as max_updated, ",
         "COUNT(*)::text as row_count FROM %s"
       ),
-      table, table
+      # The query goes to the shell in double quotes
+      table, gsub("\"", "\\\"", quote_pg_table(table), fixed = TRUE)
     )
   })
 

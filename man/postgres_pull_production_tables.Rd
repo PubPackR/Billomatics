@@ -13,7 +13,8 @@ postgres_pull_production_tables(
   preset_ssh_key = "",
   available_tables = c(),
   chunk_size = 10000,
-  verbose = FALSE
+  verbose = FALSE,
+  keep_local_only = FALSE
 )
 }
 \arguments{
@@ -34,7 +35,12 @@ into the local DB.}
 
 \item{available_tables}{Character vector of all known tables (optional). Used to assist metadata writing.}
 
-\item{chunk_size}{Integer. Number of rows to process at once when downloading the table. Default is \code{10000}.}
+\item{chunk_size}{Integer. Number of rows to write into the local table at a time. Default is \code{10000}.}
+
+\item{verbose}{Logical. If \code{TRUE}, reports each step.}
+
+\item{keep_local_only}{Logical. If \code{TRUE}, a table that exists locally but not on production is kept as it is.
+If \code{FALSE} (default), it counts as a failed download.}
 }
 \value{
 The SSH key passphrase (\code{ssh_session[[2]]}), so the next call can reuse it. The remote psql calls

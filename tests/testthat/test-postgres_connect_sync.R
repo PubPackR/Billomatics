@@ -1,77 +1,125 @@
 # The local sync of postgres_connect(), with SSH and the databases mocked.
 # test-postgres_connect_sync_pg.R runs the same paths against a real PostgreSQL.
 
-ssh_answer <- function(text) list(status = 0L, stdout = charToRaw(enc2utf8(text)), stderr = raw())
-
-# psql's answers to the row count and to the chunk's \copy, with the NULL marker \N
-mock_ssh_table <- function(env, count, csv) {
+# psql's answer to a table's COPY, sent in pieces of a few bytes; stderr and the exit status as given
+mock_table_copy <- function(env, csv, errors = "", status = 0L) {
   testthat::skip_if_not_installed("ssh")
-  commands <- character()
+  sent <- new.env()
+  sent$commands <- character()
   local_mocked_bindings(
-    ssh_exec_internal = function(session, command, ...) {
-      commands <<- c(commands, command)
-      if (grepl("COUNT(*)", command, fixed = TRUE)) ssh_answer(paste0(count, "\nEXIT_STATUS:0\n"))
-      else ssh_answer(paste0(csv, "EXIT_STATUS:0\n"))
+    ssh_exec_wait = function(session, command, std_out, std_err) {
+      sent$commands <- c(sent$commands, command)
+      bytes <- charToRaw(enc2utf8(csv))
+      for (piece in split(bytes, ceiling(seq_along(bytes) / 5))) std_out(piece)
+      if (nzchar(errors)) std_err(charToRaw(errors))
+      status
     },
     .package = "ssh", .env = env
   )
-  function() commands
+  function() sent$commands
 }
 
-# The loader reports its progress with cat() and message()
-quiet_load <- function(table) {
-  loaded <- NULL
-  utils::capture.output(loaded <- suppressMessages(
-    load_postgres_table_via_ssh(table, list("session", "pass"), chunk_size = 10)
+test_that("a table is downloaded with one COPY into the file, with its names quoted", {
+  path <- withr::local_tempfile()
+  row <- paste0("\"r\u00fc1\",", null_in_table_file)
+  commands <- mock_table_copy(environment(), paste0(row, "\n"))
+
+  expect_true(download_table_via_ssh("s.Order Items", c("_id", "Order \"ID\""), path, "session"))
+
+  expect_identical(readLines(path, encoding = "UTF-8"), row)
+  expect_identical(commands(), paste0(
+    "psql \"service=studyflix\" -X -q -v ON_ERROR_STOP=1 <<'BILLOMATICS_SQL'\n",
+    "COPY (SELECT \"_id\", \"Order \"\"ID\"\"\" FROM \"s\".\"Order Items\") ",
+    "TO STDOUT WITH (FORMAT csv, FORCE_QUOTE *, NULL E'\\x01', ENCODING 'UTF8');\nBILLOMATICS_SQL"
   ))
-  loaded
+})
+
+test_that("every column of a very wide table is downloaded", {
+  commands <- mock_table_copy(environment(), "\"a\"\n")
+  columns <- paste0("a_column_with_a_rather_long_name_", 1:400)
+
+  download_table_via_ssh("s.t", columns, withr::local_tempfile(), "session")
+
+  expect_true(all(vapply(paste0("\"", columns, "\""), grepl, logical(1), x = commands(), fixed = TRUE)))
+})
+
+test_that("a download that fails says why", {
+  mock_table_copy(environment(), "\"1\"\n", errors = "ERROR:  permission denied for table t", status = 3L)
+  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
+                 "s.t could not be downloaded: ERROR:  permission denied for table t")
+  expect_false(result)
+
+  # A connection that breaks has no exit status: ssh gives -1 or NULL
+  for (no_status in list(-1L, NULL)) {
+    mock_table_copy(environment(), "\"1\"\n", status = no_status)
+    expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
+                   "s.t could not be downloaded: the connection ended early")
+    expect_false(result)
+  }
+
+  local_mocked_bindings(ssh_exec_wait = function(...) stop("session is closed"), .package = "ssh")
+  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"), "session is closed")
+  expect_false(result)
+})
+
+test_that("a file that a full disk cut short counts as a failed download", {
+  mock_table_copy(environment(), "\"1\"\n")
+  local_mocked_bindings(file.size = function(...) 2, .package = "base")
+
+  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
+                 "only 2 of 4 bytes fit")
+  expect_false(result)
+})
+
+# Writes the text as a downloaded file into a mocked table; gives the pieces that were written
+written_pieces <- function(text, columns, chunk_size = 10, env = parent.frame()) {
+  path <- withr::local_tempfile(.local_envir = env)
+  writeBin(charToRaw(enc2utf8(text)), path)
+  pieces <- list()
+  local_mocked_bindings(dbAppendTable = function(conn, name, value, ...) {
+    pieces[[length(pieces) + 1]] <<- value
+    nrow(value)
+  }, .package = "DBI", .env = env)
+  rows <- append_table_file("con", "s", "t", path, columns, chunk_size = chunk_size)
+  list(rows = rows, pieces = pieces)
 }
 
-text_types <- function(...) {
-  cols <- c(...)
-  data.frame(column_name = cols, data_type = "text", udt_name = "text")
-}
+test_that("the values of a downloaded file reach the table as they are", {
+  values <- c(NA, "", " ", "NULL", "NA", "\\N", "00123", "a,\"b\"", "l1\nl2\r\n", "\t", "\u00fc\u20ac", "0.10")
+  text <- paste0(ifelse(is.na(values), "\001", paste0("\"", gsub("\"", "\"\"", values), "\"")), "\n", collapse = "")
 
-test_that("a downloaded chunk keeps NULL and the empty string apart", {
-  local_mocked_bindings(get_table_metadata = function(...) list(
-    primary_keys = data.frame(column_name = "id"),
-    data_types = data.frame(column_name = c("id", "note"), data_type = c("integer", "text"),
-                            udt_name = c("int4", "text"))
+  written <- written_pieces(text, "Order ID", chunk_size = 5)
+
+  expect_equal(written$rows, length(values))
+  expect_identical(lengths(lapply(written$pieces, `[[`, 1)), c(5L, 5L, 2L))
+  expect_identical(do.call(rbind, written$pieces), data.frame("Order ID" = values, check.names = FALSE))
+})
+
+test_that("a downloaded file with a broken row stops with the table's name", {
+  expect_error(written_pieces("\"1\",\"a\"\n\"2\"\n", c("id", "v")), "Table s.t could not be written, 0 rows were")
+})
+
+test_that("a table is created with the types production has", {
+  sql <- generate_pg_create_table_simple(
+    DBI::ANSI(), schema = "s", table_name = "Order Items", id_col = "id",
+    data_types = data.frame(column_name = c("id", "Order ID", "amount", "tags", "doubled"),
+                            data_type = c("integer", "character varying(10)", "numeric(12,2)", "text[]", "numeric")),
+    generated_cols = data.frame(column_name = "doubled", generation_expression = "(amount * 2)")
+  )
+
+  expect_identical(as.character(sql), paste(
+    "CREATE TABLE \"s\".\"Order Items\" (",
+    "  \"id\" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,",
+    "  \"Order ID\" character varying(10),",
+    "  \"amount\" numeric(12,2),",
+    "  \"tags\" text[],",
+    "  \"doubled\" numeric GENERATED ALWAYS AS ((amount * 2)) STORED",
+    ");", sep = "\n"
   ))
-  commands <- mock_ssh_table(environment(), 4, 'id,note\n1,\\N\n2,\n3,"x,y"\n4,""\n')
-
-  loaded <- quiet_load("s.t")
-
-  expect_identical(loaded$data$note, c(NA, "", "x,y", ""))
-  expect_identical(loaded$data$id, 1:4)
-  copy_command <- grep("copy", commands(), value = TRUE)
-  expect_true(grepl("NULL '\\\\N'", copy_command, fixed = TRUE))
 })
 
-test_that("a downloaded chunk keeps its column names as they are", {
-  local_mocked_bindings(get_table_metadata = function(...) list(
-    primary_keys = data.frame(column_name = "_airbyte_raw_id"),
-    data_types = text_types("_airbyte_raw_id", "Order ID")
-  ))
-  mock_ssh_table(environment(), 1, '_airbyte_raw_id,Order ID\nr1,A-1\n')
-
-  loaded <- quiet_load("s.t")
-
-  expect_identical(names(loaded$data), c("_airbyte_raw_id", "Order ID"))
-  expect_identical(loaded$data[["Order ID"]], "A-1")
-})
-
-test_that("a one-column table keeps its empty strings, which psql writes as empty lines", {
-  local_mocked_bindings(get_table_metadata = function(...) list(data_types = text_types("v")))
-  mock_ssh_table(environment(), 5, "v\na\n\n\\N\nb\n\n")
-
-  loaded <- quiet_load("s.t")
-
-  expect_identical(loaded$data$v, c("a", "", NA, "b", ""))
-})
-
-# The mocks for one postgres_pull_production_tables() call, with the loader's answer per table
-mock_pull <- function(env, loaded) {
+# The mocks for one postgres_pull_production_tables() call whose download works or fails
+mock_pull <- function(env, downloads = TRUE) {
   testthat::skip_if_not_installed("ssh")
   calls <- new.env()
   calls$connected <- 0
@@ -85,9 +133,19 @@ mock_pull <- function(env, loaded) {
     get_all_functions = function(...) NULL,
     load_functions_to_new_db = function(...) NULL,
     test_view_or_table = function(...) FALSE,
-    load_postgres_table_via_ssh = function(table, ssh_session, ...) loaded[[table]],
+    get_table_metadata = function(...) {
+      list(data_types = data.frame(column_name = c("id", "doubled"), data_type = "integer"),
+           generated_columns = data.frame(column_name = "doubled", generation_expression = "(id * 2)"))
+    },
+    download_table_via_ssh = function(table, columns, path, ssh_session) {
+      calls$columns <- columns
+      downloads
+    },
+    forget_local_copy = function(...) calls$steps <- c(calls$steps, "forget"),
+    record_local_copy = function(...) calls$steps <- c(calls$steps, "record"),
     write_table_with_metadata = function(schema, table_name, ...) {
       calls$written <- c(calls$written, paste0(schema, ".", table_name))
+      calls$steps <- c(calls$steps, "write")
       NULL
     },
     .env = env
@@ -97,22 +155,22 @@ mock_pull <- function(env, loaded) {
   calls
 }
 
-table_loaded <- function() {
-  list(data = data.frame(v = "a"), metadata = list(), ssh_session = list("session", "passphrase"))
-}
-
 test_that("pulling a table runs in a session that is not interactive", {
-  calls <- mock_pull(environment(), list(s.t = table_loaded()))
+  calls <- mock_pull(environment())
 
   passphrase <- postgres_pull_production_tables("s.t", local_con = "con", load_functions_to_db = FALSE)
 
   expect_identical(passphrase, "passphrase")
   expect_identical(calls$connected, 1)
   expect_identical(calls$written, "s.t")
+  # PostgreSQL calculates a generated column itself
+  expect_identical(calls$columns, "id")
+  # An interrupt while writing leaves the table without a record, so the next call downloads it again
+  expect_identical(calls$steps, c("forget", "write", "record"))
 })
 
 test_that("a table that fails to download stops the pull and keeps the passphrase", {
-  calls <- mock_pull(environment(), list(s.t = NULL))
+  calls <- mock_pull(environment(), downloads = FALSE)
 
   failure <- expect_error(
     postgres_pull_production_tables("s.t", local_con = "con", load_functions_to_db = FALSE),
@@ -121,7 +179,7 @@ test_that("a table that fails to download stops the pull and keeps the passphras
 
   expect_identical(failure$table, "s.t")
   expect_identical(failure$passphrase, "passphrase")
-  expect_identical(calls$written, character())
+  expect_null(calls$steps)
 })
 
 # postgres_connect() in interactive mode on a local connection, with the pull mocked
@@ -141,8 +199,9 @@ mock_sync <- function(env, database = "studyflix_local", tables_to_pull = charac
   local_mocked_bindings(
     connect_to_studyflix_ssh = function(...) list("session", "passphrase"),
     postgres_get_tables_to_pull = function(...) tables_to_pull,
-    postgres_pull_production_tables = function(table, preset_ssh_key, available_tables, ...) {
-      seen$pulls[[table]] <- list(preset_ssh_key = preset_ssh_key, available_tables = available_tables)
+    postgres_pull_production_tables = function(table, preset_ssh_key, available_tables, keep_local_only, ...) {
+      seen$pulls[[table]] <- list(preset_ssh_key = preset_ssh_key, available_tables = available_tables,
+                                  keep_local_only = keep_local_only)
       pull(table)
     },
     postgres_restart_identities = function(...) NULL,
@@ -174,6 +233,7 @@ test_that("a table that is only present locally gets no foreign key from a pulle
   sync(needed_tables = c("s.parent", "s.child"), update_local_tables = FALSE)
 
   expect_identical(seen$pulls$s.child$available_tables, character())
+  expect_true(seen$pulls$s.child$keep_local_only)
 })
 
 test_that("a table checked to be up to date still gets foreign keys from a pulled table", {
@@ -182,6 +242,7 @@ test_that("a table checked to be up to date still gets foreign keys from a pulle
   sync(needed_tables = c("s.parent", "s.child"), update_local_tables = TRUE)
 
   expect_identical(seen$pulls$s.child$available_tables, "s.parent")
+  expect_false(seen$pulls$s.child$keep_local_only)
 })
 
 test_that("postgres_connect() loads the other tables and then names the one that failed", {
@@ -197,21 +258,36 @@ test_that("postgres_connect() loads the other tables and then names the one that
   expect_identical(seen$pulls$s.b$available_tables, character())
 })
 
-test_that("the CREATE TABLE of a one-column table gets a data frame", {
-  local_mocked_bindings(dbExecute = function(...) 0L, .package = "DBI")
-  captured <- NULL
-  local_mocked_bindings(generate_pg_create_table_simple = function(con, df, ...) {
-    captured <<- df
-    stop("captured")
+test_that("a needed view that its local definition cannot bring back is taken from production", {
+  seen <- mock_sync(environment(), tables_to_pull = "s.t", pull = function(table) {
+    if (table == "s.only_local") {
+      rlang::abort("failed", class = "billomatics_table_download_failed", table = table, passphrase = "passphrase")
+    }
+    "passphrase"
   })
-
-  expect_error(
-    write_table_with_metadata("con", "s", "t", list(data = data.frame(v = c("a", "b")), metadata = list()),
-                              available_tables = character()),
-    "captured"
+  local_mocked_bindings(
+    dbGetQuery = function(conn, statement, ...) {
+      if (grepl("current_database", statement, fixed = TRUE)) return(data.frame(db = "studyflix_local"))
+      data.frame(schemaname = "s", viewname = c("only_local", "needed", "own", "fine"),
+                 definition = c("broken", "broken", "broken", "SELECT 1"))
+    },
+    dbExecute = function(conn, statement, ...) if (grepl("broken", statement)) stop("jsonb ~~ text") else 0L,
+    .package = "DBI"
   )
-  expect_s3_class(captured, "data.frame")
-  expect_named(captured, "v")
+
+  messages <- capture_messages(
+    postgres_connect(con = "local_con", force_interactive = TRUE,
+                     needed_tables = c("s.t", "s.only_local", "s.needed", "s.fine"))
+  )
+
+  expect_named(seen$pulls, c("s.t", "s.only_local", "s.needed"))
+  expect_identical(seen$pulls$s.needed$preset_ssh_key, "passphrase")
+  # A view that production does not have either is reported
+  for (view in c("s.own", "s.only_local")) {
+    expect_match(messages, sprintf("View %s konnte nicht wiederhergestellt werden: jsonb ~~ text", view),
+                 fixed = TRUE, all = FALSE)
+  }
+  expect_no_match(messages, "View s.needed konnte nicht", fixed = TRUE)
 })
 
 test_that("a function definition runs as it is, with its plus signs", {

@@ -3,7 +3,8 @@
 #   initdb -D <dir> -U postgres -A trust -E UTF8
 #   pg_ctl -D <dir> -o "-p 55432 -c listen_addresses=localhost" start
 #   BILLOMATICS_TEST_PG_PORT=55432
-# Each test works in its own schema and drops it. Never point this at a shared database.
+# Each test works in its own schema and drops it; the sync leaves its own schema billomatics_sync.
+# Never point this at a shared database.
 
 local_test_schema <- function(env = parent.frame()) {
   port <- Sys.getenv("BILLOMATICS_TEST_PG_PORT")
@@ -15,6 +16,9 @@ local_test_schema <- function(env = parent.frame()) {
   DBI::dbExecute(con, paste("CREATE SCHEMA", schema))
   withr::defer({
     DBI::dbExecute(con, paste("DROP SCHEMA", schema, "CASCADE"))
+    if (has_local_copy_records(con)) {
+      DBI::dbExecute(con, sprintf("DELETE FROM billomatics_sync.table_copies WHERE table_name LIKE '%s.%%'", schema))
+    }
     DBI::dbDisconnect(con)
   }, envir = env)
   list(con = con, schema = schema)

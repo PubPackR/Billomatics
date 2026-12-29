@@ -35,4 +35,8 @@ Bei \code{update_local_tables = TRUE} werden intelligente Prüfungen durchgefüh
 \item Tabellen werden nur aktualisiert wenn max(updated_at) oder Zeilenanzahl unterschiedlich
 }
 }
+\details{
+In both modes, a local table that an older version of the sync copied is pulled once more
+(\code{local_copies_to_renew()}).
+}
 \keyword{internal}
