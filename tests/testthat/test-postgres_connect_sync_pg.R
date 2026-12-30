@@ -424,11 +424,11 @@ test_that("an index that fails for another reason than the data, such as a full 
   DBI::dbExecute(db$con, sprintf("CREATE TABLE %s AS SELECT 7 AS id", table))
   data <- data.frame(id = 1:3)
   # Calls a function that fails with this error, as PostgreSQL does when it builds the index
-  write_with <- function(error) {
+  write_with <- function(error, text = "no index") {
     DBI::dbExecute(db$con, sprintf(paste(
       "CREATE OR REPLACE FUNCTION %s.failing(integer) RETURNS integer LANGUAGE plpgsql IMMUTABLE AS",
-      "$$ BEGIN RAISE EXCEPTION 'no index' USING ERRCODE = '%s'; END $$"
-    ), db$schema, error))
+      "$$ BEGIN RAISE EXCEPTION '%s' USING ERRCODE = '%s'; END $$"
+    ), db$schema, text, error))
     write_table_with_metadata(db$con, db$schema, "t", local_table_file(data), names(data), list(
       data_types = data.frame(column_name = "id", data_type = "integer"),
       indexes = data.frame(indexdef = sprintf("CREATE INDEX idx ON %s ((%s.failing(id)))", table, db$schema))
@@ -442,8 +442,30 @@ test_that("an index that fails for another reason than the data, such as a full 
     expect_error(write_with(error), "no index")
     expect_identical(ids(), 7L)
   }
+  for (text in c("parallel worker failed to initialize",
+                 "Initialisierung von parallelem Arbeitsprozess fehlgeschlagen")) {
+    expect_error(write_with("object_not_in_prerequisite_state", text), text)
+    expect_identical(ids(), 7L)
+  }
   expect_message(write_with("division_by_zero"), "an index .* could not be added: no index")
   expect_identical(ids(), 1:3)
+})
+
+test_that("a sequence in another schema than its table is left out with a message, and the rows are there", {
+  db <- local_test_schema()
+  other <- local_test_schema()
+  data <- data.frame(id = 1:3)
+
+  messages <- testthat::capture_messages(
+    write_table_with_metadata(db$con, db$schema, "t", local_table_file(data), names(data), list(
+      data_types = data.frame(column_name = "id", data_type = "integer"),
+      default_values = data.frame(column_name = "id",
+                                  column_default = sprintf("nextval('%s.t_seq'::regclass)", other$schema))
+    ), character())
+  )
+
+  expect_match(messages, "the sequence .*t_seq could not be added: sequence must be in same schema", all = FALSE)
+  expect_identical(DBI::dbGetQuery(db$con, sprintf("SELECT id FROM %s.t ORDER BY 1", db$schema))$id, 1:3)
 })
 
 test_that("a function whose code has a plus sign is created", {

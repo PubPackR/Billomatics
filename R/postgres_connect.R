@@ -1276,8 +1276,8 @@ write_table_with_metadata <- function(con, schema, table_name, table_file, file_
 #' @param schema,table_name The local table, with all its rows.
 #' @param metadata,available_tables,verbose As for `write_table_with_metadata()`.
 #' @return Messages for the user, such as those on what was left out. Stops at any other error, such as a full disk,
-#'   a refused file or a lost connection. When another program holds something up, the transaction then has to start
-#'   anew.
+#'   a refused file, a parallel worker that cannot start or a lost connection. When another program holds something
+#'   up, the transaction then has to start anew.
 #' @noRd
 add_table_properties <- function(con, schema, table_name, metadata, available_tables, verbose = FALSE) {
   # ---- start ---- #
@@ -1289,6 +1289,8 @@ add_table_properties <- function(con, schema, table_name, metadata, available_ta
   # text. An error of the first WHEN has nothing to do with the table, so it ends the transaction. So does a lost
   # connection. A file that Windows refuses, for example because a virus scanner holds it, is insufficient_privilege
   # for an index and internal_error for a temporary file. By default, the local user is a superuser and lacks no right.
+  # When a parallel worker cannot start, only the text tells it from a sequence in another schema, which does not
+  # fit. It is English or German, as for is_lock_timeout(); both have the word "parallel".
   # as.character(), because dbQuoteString() does not quote what glue_sql() has made
   add <- function(what, sql, tell = TRUE) {
     DBI::dbExecute(con, paste0("DO $billomatics$
@@ -1302,6 +1304,9 @@ add_table_properties <- function(con, schema, table_name, metadata, available_ta
             OR system_error OR insufficient_privilege OR internal_error THEN
           RAISE;
         WHEN OTHERS THEN
+          IF SQLSTATE = '55000' AND SQLERRM ILIKE '%parallel%' THEN
+            RAISE;
+          END IF;
           GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
           PERFORM set_config('billomatics.left_out', concat_ws(': ', SQLERRM, nullif(detail, '')), true);
       END $billomatics$"))
