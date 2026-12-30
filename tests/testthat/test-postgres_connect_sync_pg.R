@@ -436,7 +436,9 @@ test_that("an index that fails for another reason than the data, such as a full 
   }
   ids <- function() DBI::dbGetQuery(db$con, sprintf("SELECT id FROM %s ORDER BY 1", table))$id
 
-  for (error in c("disk_full", "out_of_memory", "query_canceled", "io_error")) {
+  # The last two: PostgreSQL reports a file that the system refuses as one of them
+  for (error in c("disk_full", "out_of_memory", "query_canceled", "io_error", "insufficient_privilege",
+                  "internal_error")) {
     expect_error(write_with(error), "no index")
     expect_identical(ids(), 7L)
   }

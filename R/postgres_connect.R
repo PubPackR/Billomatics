@@ -1275,8 +1275,9 @@ write_table_with_metadata <- function(con, schema, table_name, table_file, file_
 #'   database is left out, and the transaction goes on without it.
 #' @param schema,table_name The local table, with all its rows.
 #' @param metadata,available_tables,verbose As for `write_table_with_metadata()`.
-#' @return Messages for the user, such as those on what was left out. Stops at any other error, such as a full disk
-#'   or a lost connection. When another program holds something up, the transaction then has to start anew.
+#' @return Messages for the user, such as those on what was left out. Stops at any other error, such as a full disk,
+#'   a refused file or a lost connection. When another program holds something up, the transaction then has to start
+#'   anew.
 #' @noRd
 add_table_properties <- function(con, schema, table_name, metadata, available_tables, verbose = FALSE) {
   # ---- start ---- #
@@ -1286,7 +1287,9 @@ add_table_properties <- function(con, schema, table_name, metadata, available_ta
   note <- function(...) notes$text <- c(notes$text, sprintf(...))
   # PostgreSQL decides what may be left out, as it knows the kind of an error and RPostgres passes on only the
   # text. An error of the first WHEN has nothing to do with the table, so it ends the transaction. So does a lost
-  # connection. as.character(), because dbQuoteString() does not quote what glue_sql() has made
+  # connection. A file that Windows refuses, for example because a virus scanner holds it, is insufficient_privilege
+  # for an index and internal_error for a temporary file. By default, the local user is a superuser and lacks no right.
+  # as.character(), because dbQuoteString() does not quote what glue_sql() has made
   add <- function(what, sql, tell = TRUE) {
     DBI::dbExecute(con, paste0("DO $billomatics$
       DECLARE
@@ -1296,7 +1299,7 @@ add_table_properties <- function(con, schema, table_name, metadata, available_ta
         EXECUTE ", DBI::dbQuoteString(con, as.character(sql)), ";
       EXCEPTION
         WHEN lock_not_available OR transaction_rollback OR insufficient_resources OR operator_intervention
-            OR system_error THEN
+            OR system_error OR insufficient_privilege OR internal_error THEN
           RAISE;
         WHEN OTHERS THEN
           GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
