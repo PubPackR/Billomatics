@@ -35,4 +35,9 @@ Bei \code{update_local_tables = TRUE} werden intelligente Prüfungen durchgefüh
 \item Tabellen werden nur aktualisiert wenn max(updated_at) oder Zeilenanzahl unterschiedlich
 }
 }
+\details{
+In both modes, a local table that an older version of the sync copied is pulled once more, also when only a
+view in \code{tables} reads it. One that something else has created, such as a script, is pulled with
+\code{update_local_tables = TRUE}, and otherwise named in a message (\code{local_copy_states()}).
+}
 \keyword{internal}

@@ -14,6 +14,9 @@
 #'   column
 #'        are checked, and updates occur only when max(updated_at) on server > local or row count differs.
 #'        If `FALSE` (default), only missing local tables will be downloaded.
+#'        In both cases a local table that a version before 0.0.0.9209 copied is downloaded once more, also one
+#'        that only a view in `needed_tables` reads: those copies can miss rows and have other column types than
+#'        production.
 #' @param ssh_key_path Path to the SSH key used to access the production database.
 #' @param ssl_cert_path Path to the SSL certificate file for the database connection.
 #' @param local_dbname,local_host,local_port,local_user,local_pw Parameters for configuring the local database
@@ -21,8 +24,8 @@
 #' @param local_password_is_product Logical. No longer used: since 0.0.0.9179 the table sync needs no decrypt
 #'        key. Kept so existing calls keep working.
 #' @param load_in_memory Logical. Currently not used. Default is `FALSE`.
-#' @param chunk_size Integer. Number of rows to process at once when downloading large tables. Default is `10000`.
-#'        Smaller values use less memory but may be slower. Increase for faster transfers if memory allows.
+#' @param chunk_size Integer. Number of rows to write into the local table at a time. Default is `10000`.
+#'        Smaller values use less memory but may be slower. The download itself goes into a temporary file.
 #' @param verbose Logical. If `TRUE`, shows detailed output including function loading, foreign keys, ID ranges, etc.
 #'        If `FALSE` (default), only shows table name and progress bar.
 #' @param path_to_keys_db Character. No longer used: since 0.0.0.9179 the table sync reads no keys database.
@@ -46,6 +49,16 @@
 #'   - Tables without an `updated_at` column are skipped
 #'   - Tables are only updated if max(updated_at) differs or row count has changed
 #' - Missing or outdated tables will be automatically synchronized from the production environment.
+#' - Replacing a table drops the local views that read it; they are created again at the end. A view whose local
+#'   definition no longer fits gets production's one. The definition of a view that cannot be created again is
+#'   kept in the local table `billomatics_sync.dropped_views`, and the next call tries it once more. While
+#'   tables are downloaded, all local definitions are kept there, so closing R in the meantime loses no view.
+#' - A local table that something else has created, such as a script or an older version of this package, is
+#'   replaced if it is in `needed_tables` and `update_local_tables = TRUE`. Otherwise it is kept, with a message.
+#' - Only one R session at a time syncs into a local database. While another one does, a call waits, unless all
+#'   its tables are there and `update_local_tables = FALSE`.
+#' - A call also waits, with a message, while another program has a transaction open that uses what the sync has to
+#'   read or change, for example DBeaver in manual commit mode.
 #'
 #' @examples
 #' \dontrun{
@@ -55,10 +68,10 @@
 #'     update_local_tables = FALSE
 #'   )
 #'
-#'   # For very large tables, reduce chunk size to use less memory
+#'   # For tables with very long texts, reduce chunk size to use less memory
 #'   con <- postgres_connect(
 #'     needed_tables = c("raw.large_table"),
-#'     chunk_size = 10000  # Process 10k rows at a time
+#'     chunk_size = 1000  # Write 1,000 rows at a time
 #'   )
 #'
 #'   # Enable verbose output for detailed progress information
@@ -156,6 +169,37 @@ postgres_connect <- function(postgres_keys = NULL,
       ), connected_database, local_dbname), call. = FALSE)
     }
 
+    # Two syncs at once would write into each other's tables and remove each other's kept view definitions.
+    # The connection that runs the whole sync holds the lock, so PostgreSQL frees it when R is closed.
+    # Everything that has to run before the lock is free needs on.exit(after = FALSE)
+    con_to_return <- con
+    timeout_before <- NULL
+    if (inherits(con, "Pool")) con <- pool::poolCheckout(con)
+    on.exit(suspendInterrupts(end_local_sync(con, con_to_return, timeout_before)), add = TRUE)
+    # Without a limit, a statement waits as long as another program has a transaction open that uses the same
+    # table or view, without a message, and Esc has no effect on it. when_free() waits instead
+    suspendInterrupts(timeout_before <- set_lock_timeout(con, "2s"))
+    if (!try_sync_lock(con)) {
+      # Not the time of a long download for a script that has all its tables
+      only_waiting <- function(m) if (!inherits(m, "billomatics_waiting")) tryInvokeRestart("muffleMessage")
+      if (!update_local_tables &&
+            length(withCallingHandlers(postgres_get_tables_to_pull(needed_tables, con, FALSE),
+                                       message = only_waiting)) == 0) {
+        message("\u2705 Alle Tabellen bereits lokal vorhanden. Kein Download n\u00f6tig.")
+        missing_views <- add_dropped_views(con, view_rows(character()))$name
+        message(
+          "\u2139\ufe0f Another R session is syncing the local database. Until it is done, a table that it renews ",
+          "and the views on it can be missing.",
+          if (length(missing_views) > 0) paste0(" Missing at the moment: ", paste(missing_views, collapse = ", "), ".")
+        )
+        return(con_to_return)
+      }
+      wait_for_sync_lock(con)
+    }
+
+    # Before anything is downloaded or built: the tables that are there now are older copies
+    create_local_copy_records(con)
+
     # Bei update_local_tables = TRUE: SSH-Verbindung für intelligente Prüfung aufbauen
     ssh_session_for_check <- NULL
 
@@ -196,113 +240,106 @@ postgres_connect <- function(postgres_keys = NULL,
         results <- ssh_session_for_check[[2]]  # SSH-Key für Wiederverwendung
       }
 
-      # Alle lokalen View-Definitionen sichern
-      # (DROP TABLE CASCADE in write_table_with_metadata kann Views löschen, auch transitiv abhängige)
-      saved_views <- tryCatch({
-        DBI::dbGetQuery(con, "
-          SELECT schemaname, viewname, definition
-          FROM pg_views
-          WHERE schemaname NOT IN ('information_schema', 'pg_catalog')
-        ")
-      }, error = function(e) {
-        if (verbose) message(sprintf("\u26a0 View-Sicherung fehlgeschlagen: %s", e$message))
-        data.frame(schemaname = character(0), viewname = character(0), definition = character(0))
-      })
-
-      if (nrow(saved_views) > 0 && verbose) {
-        message(sprintf("\U0001f4be %d View(s) gesichert: %s",
-                        nrow(saved_views),
-                        paste0(saved_views$schemaname, ".", saved_views$viewname, collapse = ", ")))
+      # Replacing a table drops the views that read it, so the definitions of all local views are read first.
+      # Those that an earlier call could not create again get another try
+      views <- add_dropped_views(con, local_view_definitions(con))
+      if (nrow(views) > 0 && verbose) {
+        message(sprintf("\U0001f4be %d View(s) gesichert: %s", nrow(views), paste(views$name, collapse = ", ")))
       }
+      # In an environment, so that what restore_local_views() has done is known also when Esc ends it
+      state <- new.env()
+      # When R is closed or the local connection breaks, nothing below runs any more: the next call then
+      # brings the views back from the definitions kept here. report_views() removes those not needed
+      state$views <- keep_local_definitions(con, views)
+      # Esc or an error ends the call early: the views dropped until then come back, or are reported.
+      # try(), so that the first error is the one the user sees. suspendInterrupts(), here and below: Esc
+      # waits until the views are created and reported. After Esc, no view waits for another program again. The
+      # list of the kept definitions can, and one more Esc ends that wait; the views are reported then too
+      views_done <- FALSE
+      on.exit(suspendInterrupts(if (!views_done) try({
+        interrupted <- tryCatch({
+          restore_local_views(con, state, wait = FALSE)
+          FALSE
+        }, interrupt = function(e) TRUE)
+        report_views(con, state$views, interrupted = interrupted)
+      })), add = TRUE, after = FALSE)
 
-      for (table_name in tables_to_pull) {
+      queue <- tables_to_pull
+      pulled_names <- character()
+      view_tables <- list()  # The production tables under each view that is pulled
+      repeat {
+        while (length(queue) > 0) {
+          table_name <- queue[1]
+          queue <- queue[-1]
+          pulled_names <- c(pulled_names, table_name)
 
-        if (verbose) {
-          message("\u2b07\ufe0f Ziehe Tabelle aus Produktion: ", table_name)
-        }
-        pulled <- tryCatch(
-          postgres_pull_production_tables(
-            table = table_name,  # einzeln übergeben
-            local_con = con,
-            ssh_key_path = ssh_key_path,
-            load_in_memory = load_in_memory,
-            load_functions_to_db = first_table, # Load Functions only in first run
-            preset_ssh_key = results,
-            available_tables = available_tables,
-            chunk_size = chunk_size,
-            verbose = verbose
-          ),
-          billomatics_table_download_failed = function(e) e
-        )
-        first_table <- FALSE  # Nach dem ersten Durchlauf nicht mehr TRUE setzen
-
-        # A table that fails to download is collected and named at the end, after the views are restored;
-        # the passphrase is kept for the next table
-        if (inherits(pulled, "billomatics_table_download_failed")) {
-          failed_tables <- c(failed_tables, table_name)
-          results <- pulled$passphrase
-          next
-        }
-        results <- pulled
-        available_tables <- c(available_tables, table_name)  # Füge die Tabelle der Liste hinzu
-
-        # Wenn die gerade geladene Tabelle eine View war: frische Definition in saved_views aktualisieren
-        if (nrow(saved_views) > 0 && table_name %in% paste0(saved_views$schemaname, ".", saved_views$viewname)) {
-          fresh_def <- tryCatch({
-            parts <- strsplit(table_name, "\\.")[[1]]
-            DBI::dbGetQuery(con, sprintf(
-              "SELECT definition FROM pg_views WHERE schemaname = '%s' AND viewname = '%s'",
-              parts[1], parts[2]
-            ))$definition
-          }, error = function(e) {
-            warning(sprintf("View %s: its new definition could not be read, the saved one is restored: %s",
-                            table_name, conditionMessage(e)), call. = FALSE)
-            NULL
-          })
-          if (!is.null(fresh_def) && length(fresh_def) == 1) {
-            idx <- which(paste0(saved_views$schemaname, ".", saved_views$viewname) == table_name)
-            saved_views$definition[idx] <- fresh_def
+          if (verbose) {
+            message("\u2b07\ufe0f Ziehe Tabelle aus Produktion: ", table_name)
           }
-        }
+          pulled <- tryCatch(
+            postgres_pull_production_tables(
+              table = table_name,  # einzeln übergeben
+              local_con = con,
+              ssh_key_path = ssh_key_path,
+              load_in_memory = load_in_memory,
+              load_functions_to_db = first_table, # Load Functions only in first run
+              preset_ssh_key = results,
+              available_tables = available_tables,
+              chunk_size = chunk_size,
+              verbose = verbose,
+              # Without the update check, a table that is only local is no failure: it may not be deployed yet.
+              # Nor is one that only a view needs
+              keep_local_only = !update_local_tables || !table_name %in% needed_tables
+            ),
+            billomatics_table_download_failed = function(e) e
+          )
+          first_table <- FALSE  # Nach dem ersten Durchlauf nicht mehr TRUE setzen
+          results <- pulled$passphrase  # Kept for the next table, also after a failure
 
-      }
-
-      # Gesicherte Views wiederherstellen (mit Retry für Abhängigkeitsreihenfolge)
-      if (nrow(saved_views) > 0) {
-        remaining <- seq_len(nrow(saved_views))
-        # A view can fail because a view it depends on is not back yet, so failures are only
-        # reported after the last attempt, with that attempt's error
-        restore_errors <- rep(NA_character_, nrow(saved_views))
-        for (attempt in 1:3) {
-          failed <- c()
-          for (i in remaining) {
-            view_schema <- saved_views$schemaname[i]
-            view_name <- saved_views$viewname[i]
-            view_def <- saved_views$definition[i]
-            view_full <- paste0(view_schema, ".", view_name)
-
-            restore_error <- tryCatch({
-              sql <- sprintf('CREATE OR REPLACE VIEW "%s"."%s" AS %s', view_schema, view_name, view_def)
-              DBI::dbExecute(con, sql)
-              if (verbose) message(sprintf("\u2714 View wiederhergestellt: %s", view_full))
-              NULL
-            }, error = function(e) conditionMessage(e))
-
-            if (!is.null(restore_error)) {
-              failed <- c(failed, i)
-              restore_errors[i] <- restore_error
+          # A table that fails to download is collected and named at the end, after the views are restored.
+          # One that only a view reads keeps its older copy; the view decides whether the script can go on
+          if (inherits(pulled, "billomatics_table_download_failed")) {
+            if (table_name %in% needed_tables) {
+              failed_tables <- c(failed_tables, table_name)
+            } else {
+              message(sprintf("\u26a0 Table %s could not be renewed; its older local copy is kept.", table_name))
             }
+          } else if (is.null(pulled$view_sql)) {
+            available_tables <- c(available_tables, table_name)  # Füge die Tabelle der Liste hinzu
+          } else {
+            # The view is created after the last table; the older copies that it reads are renewed before.
+            # Only the update mode prefers production's definition to a local one that fits
+            state$views <- add_production_view(state$views, table_name, pulled$view_sql, first = update_local_tables)
+            view_tables[[table_name]] <- pulled$view_tables
+            queue <- c(queue, setdiff(local_copies_to_renew(con, pulled$view_tables), c(queue, pulled_names)))
           }
-          if (length(failed) == 0) break
-          remaining <- failed
         }
-        # Verbliebene Fehler melden
-        for (i in remaining) {
-          if (i %in% failed) {
-            message(sprintf("\u26a0 View %s.%s konnte nicht wiederhergestellt werden: %s",
-                            saved_views$schemaname[i], saved_views$viewname[i], restore_errors[i]))
+
+        suspendInterrupts(restore_local_views(con, state))
+        # A local definition can fail once a column has its production type, e.g. a cast to text that
+        # PostgreSQL had dropped because the local column was text. Production's definition fits.
+        lost <- setdiff(state$views$name[!is.na(state$views$error)], pulled_names)
+        if (length(lost) == 0) break
+        queue <- intersect(lost, needed_tables)
+        # A needed view can read one that is not in needed_tables, so production is asked for those too
+        unlisted <- setdiff(lost, needed_tables)
+        if (length(unlisted) > 0) {
+          pulled_names <- c(pulled_names, unlisted)
+          found <- production_view_definitions(unlisted, ssh_key_path, results)
+          for (i in seq_len(nrow(found))) {
+            state$views <- add_production_view(state$views, found$name[i], found$sql[i], first = FALSE)
           }
         }
+      }
+      suspendInterrupts({
+        views_done <- TRUE
+        missing_views <- intersect(report_views(con, state$views), needed_tables)
+      })
+      # A needed view can fail because a table under it is not the copy that the sync made
+      under_missing <- unlist(view_tables[missing_views])
+      if (length(under_missing) > 0) {
+        states <- local_copy_states(con, unique(under_missing))
+        report_other_tables(names(states)[states == "other"])
       }
 
       # Nach dem Laden aller Tabellen: Finale Überprüfung aller Identity-Sequenzen
@@ -310,13 +347,26 @@ postgres_connect <- function(postgres_keys = NULL,
       message("\U0001f504 \u00dcberpr\u00fcfe Identity-Sequenzen f\u00fcr alle Tabellen...")
       postgres_restart_identities(con = con)
 
-      # A script must not go on with a missing or stale table
-      if (length(failed_tables) > 0) {
-        if (con_created_here) pool::poolClose(con)
-        stop(sprintf(
-          "%d table(s) could not be downloaded: %s. The other tables are loaded; the messages above give the cause.",
-          length(failed_tables), paste(failed_tables, collapse = ", ")
-        ), call. = FALSE)
+      # A script must not go on with a missing or stale table, nor without a view it needs. In the default
+      # mode a view only has to be there, so one that production does not have is fine once it is back
+      failed_tables <- setdiff(failed_tables, missing_views)
+      if (!update_local_tables) failed_tables <- setdiff(failed_tables, state$views$name[is.na(state$views$error)])
+      if (length(failed_tables) + length(missing_views) > 0) {
+        if (con_created_here) {
+          end_local_sync(con, con_to_return, timeout_before)
+          pool::poolClose(con_to_return)
+        }
+        stop(
+          if (length(failed_tables) > 0) {
+            sprintf("%d table(s) could not be downloaded: %s. ", length(failed_tables),
+                    paste(failed_tables, collapse = ", "))
+          },
+          if (length(missing_views) > 0) {
+            sprintf("%d view(s) could not be created: %s. ", length(missing_views),
+                    paste(missing_views, collapse = ", "))
+          },
+          "The other tables are loaded; the messages above give the cause.", call. = FALSE
+        )
       }
 
     } else {
@@ -336,11 +386,21 @@ postgres_connect <- function(postgres_keys = NULL,
           verbose = verbose
         )
       }
+
+      # Views that an earlier call dropped before R was closed: their tables can all be there by now. This call
+      # may not need them, so it does not wait for another program; the next one tries again
+      state <- new.env()
+      state$views <- add_dropped_views(con, view_rows(character()))
+      if (nrow(state$views) > 0) {
+        suspendInterrupts({
+          restore_local_views(con, state, wait = FALSE)
+          report_views(con, state$views, production_asked = FALSE)
+        })
+      }
     }
 
+    return(con_to_return)
   }
-
-  return(con)
 }
 
 ################################################################################-
@@ -526,16 +586,20 @@ establish_ssh_connection <- function(ssh_key_path, remote_user, remote_host, pas
 #'   into the local DB.
 #' @param preset_ssh_key Optional string name to select from preconfigured SSH key paths (e.g. `"ci"`).
 #' @param available_tables Character vector of all known tables (optional). Used to assist metadata writing.
-#' @param chunk_size Integer. Number of rows to process at once when downloading the table. Default is `10000`.
+#' @param chunk_size Integer. Number of rows to write into the local table at a time. Default is `10000`.
+#' @param verbose Logical. If `TRUE`, reports each step.
+#' @param keep_local_only Logical. If `TRUE`, a table that exists locally but not on production is kept as it is.
+#'   If `FALSE` (default), it counts as a failed download.
 #'
-#' @return The SSH key passphrase (`ssh_session[[2]]`), so the next call can reuse it. The remote psql calls
+#' @return A list with `passphrase`, that of the SSH key, so the next call can reuse it. For a view also
+#'   `view_sql`, the statement that creates it, and `view_tables`, the production tables it reads. The remote psql calls
 #'   connect through application-user's pg service; no production credential is fetched (see `remote_psql()`).
 #'   Stops with an error of class `billomatics_table_download_failed`, which carries `table` and `passphrase`,
 #'   when the table cannot be downloaded.
 #'
 #' @details
 #' This function automatically checks whether the requested object is a table or a view. If it's a view,
-#' the corresponding view definition is retrieved and stored in the local DB.
+#' the corresponding view definition is retrieved; `postgres_connect()` creates it after the last table.
 #' If it's a table, the data is copied along with its metadata (like column types and keys).
 #'
 #' SSH and PostgreSQL sessions are automatically closed after the function completes.
@@ -549,7 +613,8 @@ postgres_pull_production_tables <- function(table = NULL,
                                             preset_ssh_key = "",
                                             available_tables = c(),
                                             chunk_size = 10000,
-                                            verbose = FALSE) {
+                                            verbose = FALSE,
+                                            keep_local_only = FALSE) {
 
   # postgres_connect() decides the mode (interactive() or force_interactive) before it calls this function
 
@@ -573,45 +638,56 @@ postgres_pull_production_tables <- function(table = NULL,
 
   if (table_is_view) {
 
-    view_definitions <- get_requested_views(ssh_session[[1]], table)
-    load_view_definitions_to_new_db(con = local_con, view_definitions = view_definitions)
+    view_sql <- unlist(get_requested_views(ssh_session[[1]], table))
+    if (is.null(view_sql)) {
+      rlang::abort(sprintf("View %s has no definition on production.", table),
+                   class = "billomatics_table_download_failed", table = table, passphrase = ssh_session[[2]])
+    }
+    view_tables <- query_production(tables_under_query(table), ssh_session[[1]])$table_name
+    return(list(passphrase = ssh_session[[2]], view_sql = view_sql, view_tables = view_tables))
 
   } else {
 
-    tables_data <- load_postgres_table_via_ssh(table, ssh_session, ssh_key_path = ssh_key_path,
-                                               preset_ssh_key = ssh_session[[2]],
-                                               chunk_size = chunk_size, verbose = verbose)
-    if (is.null(tables_data)) {
-      rlang::abort(sprintf("Table %s could not be downloaded.", table),
-                   class = "billomatics_table_download_failed", table = table, passphrase = ssh_session[[2]])
-    }
-    ssh_session <- tables_data$ssh_session
-
-    # Ziel: lokale PostgreSQL
-    # message("💾 Lade lokale PostgreSQL-Datenbank...")
-
-    # Write tables
     split <- strsplit(table, "\\.")[[1]]
     schema <- split[1]
     table_name <- split[2]
 
-    DBI::dbExecute(local_con, "SET client_min_messages TO WARNING;")
-    DBI::dbExecute(local_con, sprintf('CREATE SCHEMA IF NOT EXISTS "%s";', schema))
-    DBI::dbExecute(local_con, "SET client_min_messages TO NOTICE;")
-
-    if (verbose) {
-      message(sprintf("\U0001f4e4 Schreibe Tabelle %s nach PostgreSQL (%s.%s)", table, schema, table_name))
+    message(sprintf("\U0001f4e5 %s", table))
+    metadata <- get_table_metadata(table, ssh_session[[1]])
+    missing_on_production <- !is.null(metadata) && nrow(metadata$data_types) == 0
+    if (missing_on_production) {
+      if (keep_local_only && DBI::dbExistsTable(local_con, DBI::Id(schema = schema, table = table_name))) {
+        message(sprintf("\u2139\ufe0f Table %s does not exist on production; the local table is kept.", table))
+        record_local_copy(local_con, table)
+        return(list(passphrase = ssh_session[[2]]))
+      }
+      message(sprintf("\u274c Table %s does not exist on production", table))
     }
 
+    # The file can hold personal data, so it is deleted however this function ends
+    table_file <- tempfile("billomatics_copy_", fileext = ".csv")
+    on.exit(unlink(table_file), add = TRUE)
+    # PostgreSQL calculates the generated columns itself and accepts no values for them
+    columns <- setdiff(metadata$data_types$column_name, metadata$generated_columns$column_name)
+    downloaded <- !is.null(metadata) && !missing_on_production &&
+      download_table_via_ssh(table, columns, table_file, ssh_session[[1]])
+    if (!downloaded) {
+      rlang::abort(sprintf("Table %s could not be downloaded.", table),
+                   class = "billomatics_table_download_failed", table = table, passphrase = ssh_session[[2]])
+    }
+
+    DBI::dbExecute(local_con, "SET client_min_messages TO WARNING;")
+    execute_when_free(local_con, sprintf('CREATE SCHEMA IF NOT EXISTS "%s";', schema))
+    DBI::dbExecute(local_con, "SET client_min_messages TO NOTICE;")
+
     write_table_with_metadata(con = local_con, schema = schema, table_name = table_name,
-                              table_data_with_meta = tables_data, available_tables = available_tables,
-                              chunk_size = chunk_size, verbose = verbose)
-    # Identity-Sequenz wird bereits in write_table_with_metadata gesetzt
-    # postgres_restart_identities(con = local_con) ist nicht mehr nötig
+                              table_file = table_file, file_columns = columns, metadata = metadata,
+                              available_tables = available_tables, chunk_size = chunk_size, verbose = verbose)
+    record_local_copy(local_con, table)
 
   }
 
-  return(ssh_session[[2]])
+  return(list(passphrase = ssh_session[[2]]))
 }
 
 #' Open the SSH session to the production host
@@ -659,7 +735,7 @@ connect_to_studyflix_ssh <- function(ssh_key_path = NULL, preset_ssh_key = "") {
 #'
 #' @param psql_args Character. Everything after the connection, e.g.
 #'   `-t -A -c "SELECT 1"`, including any redirection that follows psql.
-#' @return Character. The command for `ssh::ssh_exec_internal()`.
+#' @return Character. The command for `run_remote()`.
 #'
 #' @keywords internal
 # ---- start ---- #
@@ -667,193 +743,270 @@ remote_psql <- function(psql_args) {
   paste('psql "service=studyflix"', psql_args)
 }
 
-#' Download one production table over SSH
+#' Remote psql command for a whole script
 #'
-#' Reads the table's metadata, counts its rows and copies them in chunks with psql over the SSH
-#' session, ordered by the primary key, then converts the columns with `apply_column_types()`. The
-#' session is renewed after every fifth chunk.
+#' @param sql The SQL. The shell passes a here-document on as it is, so its quotes need no escaping.
+#' @return Character. The command; psql stops at the first error with an exit status other than 0.
+#' @noRd
+remote_psql_script <- function(sql) {
+  # ---- start ---- #
+  remote_psql(paste0("-X -q -v ON_ERROR_STOP=1 <<'BILLOMATICS_SQL'\n", sql, "\nBILLOMATICS_SQL"))
+}
+
+#' Run a command on the production host
+#'
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @param command The command, from `remote_psql()` or `remote_psql_script()`.
+#' @return A list with `stdout`, the output as a raw vector. Stops when the command fails, and goes on with
+#'   the interrupt when the user presses Esc.
+#' @noRd
+run_remote <- function(ssh_session, command) {
+  # ---- start ---- #
+  output <- rawConnection(raw(), "wb")
+  on.exit(close(output))
+  finished <- tryCatch(
+    receive_from_server(ssh_session, command, function(bytes) writeBin(bytes, output)),
+    error = function(e) stop("the command on the server failed: ", conditionMessage(e), call. = FALSE)
+  )
+  if (!finished) stop_interrupted()
+  list(stdout = rawConnectionValue(output))
+}
+
+#' Run a command on the production host and take its output piece by piece
+#'
+#' The ssh package looks for Esc only when no data is waiting, which on a fast connection can be never. An
+#' interrupt during its callback ends only that call: the piece of up to 1 KB is lost, and the output goes on.
+#' So the callback here holds interrupts back and asks for them itself. In the moment before it does so, ssh
+#' can still lose a piece; the server therefore counts the bytes that it sends, and they must all arrive.
+#'
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @param command The command, from `remote_psql()` or `remote_psql_script()`.
+#' @param receive A function that takes a piece of the output, a raw vector.
+#' @return `TRUE`, or `FALSE` when the user has pressed Esc. Stops with the cause when the command fails or a
+#'   part of its output is missing.
+#' @noRd
+receive_from_server <- function(ssh_session, command, receive) {
+  # ---- start ---- #
+  state <- new.env()
+  state$stopped <- FALSE
+  state$pieces <- 0
+  state$bytes <- 0
+  state$report <- raw()
+
+  take_piece <- function(bytes) {
+    suspendInterrupts({
+      if (!state$stopped) {
+        receive(bytes)
+        state$bytes <- state$bytes + length(bytes)
+        state$pieces <- state$pieces + 1
+        # Asking each time would double the time that R needs. Asking more rarely than now loses key presses:
+        # R then looks for the interrupt by itself between two pieces, where ssh drops it
+        if (state$pieces %% 4 == 0 && stop_requested()) state$stopped <- TRUE
+      }
+      # The interrupt waits until ssh asks for one. What still arrives before that is dropped
+      if (state$stopped) rlang::interrupt()
+    })
+  }
+  status <- tryCatch(
+    ssh::ssh_exec_wait(ssh_session, reporting_command(command), std_out = take_piece,
+                       std_err = function(bytes) suspendInterrupts(state$report <- c(state$report, bytes))),
+    interrupt = function(e) NULL
+  )
+  if (state$stopped) stop_requested()  # Takes the interrupt that waits when ssh has not asked any more
+  # ssh gives NULL after an interrupt
+  if (state$stopped || is.null(status)) return(FALSE)
+
+  report <- read_server_report(state$report)
+  if (!identical(report$status, 0) || is.na(report$bytes)) {
+    # After a broken connection, psql's status or the count is missing
+    broken <- is.na(report$status) || report$status == 0
+    ended <- if (broken) "the connection ended early" else sprintf("psql ended with status %.0f", report$status)
+    stop(if (nzchar(report$cause)) report$cause else ended, call. = FALSE)
+  }
+  if (report$bytes != state$bytes) {
+    stop(sprintf("only %.0f of %.0f bytes arrived, for example after Esc", state$bytes, report$bytes), call. = FALSE)
+  }
+  TRUE
+}
+
+#' Whether the user has pressed Esc
+#'
+#' R looks for an interrupt once in about 1,000 steps of the code that it runs, so an empty loop is enough.
+#' Works inside of `suspendInterrupts()`, and takes the interrupt: the next call gives `FALSE`.
+#'
+#' @return `TRUE` or `FALSE`.
+#' @noRd
+stop_requested <- function() {
+  # ---- start ---- #
+  tryCatch({
+    allowInterrupts(for (i in seq_len(1100)) NULL)
+    FALSE
+  }, interrupt = function(e) TRUE)
+}
+
+#' A command that reports how it ended and how many bytes it has sent
+#'
+#' The report goes to stderr: psql's exit status, and the lines that `dd` writes when it is done.
+#'
+#' @param command The command, from `remote_psql()` or `remote_psql_script()`.
+#' @return The command with the report, for `read_server_report()`.
+#' @noRd
+reporting_command <- function(command) {
+  # ---- start ---- #
+  paste0("{ ", command, "\necho \"billomatics psql status $?\" >&2; } | LC_ALL=C dd bs=65536")
+}
+
+#' Read what a command has written to stderr
+#'
+#' @param stderr The raw bytes of stderr after a `reporting_command()`.
+#' @return A list with psql's `status` and the number of `bytes` sent, both `NA` when they are missing, and
+#'   `cause`, the text without these lines.
+#' @noRd
+read_server_report <- function(stderr) {
+  # ---- start ---- #
+  lines <- strsplit(iconv(rawToChar(stderr), "UTF-8", "UTF-8", sub = "byte"), "\r?\n")[[1]]
+  number_in <- function(pattern) {
+    found <- grepl(pattern, lines)
+    if (any(found)) as.numeric(sub(pattern, "\\1", lines[found][sum(found)])) else NA_real_
+  }
+  psql_status <- "^billomatics psql status ([0-9]+)$"
+  # dd's last line is "5000000 bytes (5.0 MB, 4.8 MiB) copied, 0.1 s, 50 MB/s", without the bracket for a few bytes
+  bytes_sent <- "^([0-9]+) bytes? (\\(.*\\) )?copied, .*$"
+  own <- grepl(paste(psql_status, bytes_sent, "^[0-9]+\\+[0-9]+ records (in|out)$", sep = "|"), lines)
+  list(status = number_in(psql_status), bytes = number_in(bytes_sent),
+       cause = trimws(paste(lines[!own], collapse = "\n")))
+}
+
+#' Go on with an interrupt that `receive_from_server()` has taken
+#'
+#' An interrupt and not an error, so that no `tryCatch(error = )` on the way takes it for a table that failed.
+#'
+#' @return Does not return.
+#' @noRd
+stop_interrupted <- function() {
+  # ---- start ---- #
+  message("\u23f9 The sync was interrupted. The tables loaded before it stay.")
+  rlang::interrupt()
+}
+
+#' Quote names for SQL
+#'
+#' @param names Character vector of schema, table or column names.
+#' @return The names in double quotes, each double quote inside a name doubled.
+#' @noRd
+quote_pg_names <- function(names) {
+  # ---- start ---- #
+  as.character(DBI::dbQuoteIdentifier(DBI::ANSI(), names))
+}
+
+#' Quote a fully qualified table name for SQL
+#'
+#' @param table `"schema.table"`.
+#' @return `"schema"."table"`, with the quotes.
+#' @noRd
+quote_pg_table <- function(table) {
+  # ---- start ---- #
+  paste(quote_pg_names(strsplit(table, ".", fixed = TRUE)[[1]]), collapse = ".")
+}
+
+# NULL in a downloaded table file: one control character, which no text value consists of. Every
+# other value is quoted, so an empty string, blanks, "NULL" and "\N" stay what they are.
+null_in_table_file <- "\001"
+
+#' Download the rows of one production table into a file over SSH
+#'
+#' One COPY reads the whole table. A single statement sees the table as it is at its start, so no row
+#' is missing or comes twice when production changes during the download. The file goes to disk as it
+#' arrives: the largest tables do not fit into memory.
 #'
 #' @param table Fully qualified table name, `"schema.table"`.
-#' @param ssh_session `list(session, passphrase)` from `connect_to_studyflix_ssh()`.
-#' @param ssh_key_path,preset_ssh_key Key path and passphrase for renewing the session.
-#' @param chunk_size Rows per chunk.
-#' @param verbose `TRUE` reports each step.
-#' @return `list(data, metadata, ssh_session)`, or `NULL` when a query or a chunk fails.
+#' @param columns Names of the columns to download, in this order.
+#' @param path The file to write: CSV without a header, NULL as `null_in_table_file`. It can hold
+#'   personal data; the caller deletes it.
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @return `TRUE`, or `FALSE` with a message that gives the cause when the download fails. Goes on with the
+#'   interrupt when the user presses Esc.
 #' @noRd
-load_postgres_table_via_ssh <- function(table, ssh_session, ssh_key_path = ssh_key_path,
-                                        preset_ssh_key = preset_ssh_key, chunk_size = 10000,
-                                        verbose = FALSE) {
-  if (!verbose) {
-    # Im non-verbose Modus: nur Tabellenname anzeigen
-    message(sprintf("\U0001f4e5 %s", table))
-  } else {
-    message(sprintf("\U0001f4e5 Versuche Tabelle zu laden: %s", table))
-  }
+download_table_via_ssh <- function(table, columns, path, ssh_session) {
+  # ---- start ---- #
+  # paste0(), because sprintf() promises no more than 8192 bytes for one value
+  query <- paste0(
+    "COPY (SELECT ", paste(quote_pg_names(columns), collapse = ", "), " FROM ", quote_pg_table(table),
+    ") TO STDOUT WITH (FORMAT csv, FORCE_QUOTE *, NULL E'\\x01', ENCODING 'UTF8');"
+  )
+  command <- remote_psql_script(query)
 
-  # Metadaten abrufen
-  metadata <- get_table_metadata(table, ssh_session[[1]])
+  transfer <- new.env()
+  transfer$bytes <- 0
+  transfer$shown <- 0
 
-  # ORDER BY Spalte dynamisch bestimmen (Primary Key oder erste Spalte als Fallback)
-  if (!is.null(metadata$primary_keys) && nrow(metadata$primary_keys) > 0) {
-    order_column <- metadata$primary_keys$column_name[1]
-  } else if (!is.null(metadata$data_types) && nrow(metadata$data_types) > 0) {
-    order_column <- metadata$data_types$column_name[1]
-  } else {
-    order_column <- "1"  # PostgreSQL erlaubt ORDER BY Spaltennummer
-  }
-
-  # Zähle zuerst die Zeilen, um zu entscheiden ob Chunking nötig ist
-  count_cmd <- remote_psql(sprintf(
-    '-t -A -c \"SELECT COUNT(*) FROM %s;\" 2>&1; echo \"EXIT_STATUS:$?\"',
-    table
-  ))
-
-  count_result <- ssh::ssh_exec_internal(ssh_session[[1]], count_cmd)
-  output <- rawToChar(count_result$stdout)
-  parts <- strsplit(output, "EXIT_STATUS:")[[1]]
-
-  count_part <- parts[1]
-  status <- as.integer(parts[2])
-
-  # Fehlerbehandlung für COUNT-Abfrage
-  if (status != 0 || grepl("ERROR:", count_part, ignore.case = TRUE)) {
-    error_msg <- trimws(count_part)
-
-    if (grepl("does not exist|existiert nicht|relation.*not found", error_msg, ignore.case = TRUE)) {
-      message(sprintf("\u274c Tabelle %s existiert nicht in der Produktionsdatenbank", table))
-    } else if (grepl("permission denied|Zugriff verweigert", error_msg, ignore.case = TRUE)) {
-      message(sprintf("\u274c Keine Berechtigung f\u00fcr Tabelle %s", table))
-    } else {
-      message(sprintf("\u274c Fehler bei Tabelle %s: %s", table, error_msg))
-    }
-    return(NULL)
-  }
-
-  total_rows <- as.integer(trimws(count_part))
-
-  if (is.na(total_rows) || total_rows == 0) {
-    # Leere Tabelle - einfach leeren DataFrame zurückgeben
-    df <- data.frame(matrix(ncol = nrow(metadata$data_types), nrow = 0))
-    names(df) <- metadata$data_types$column_name
-    df <- apply_column_types(df, metadata$data_types)
-    if (verbose) {
-      message(sprintf("\u2705 Tabelle %s ist leer (0 Zeilen)", table))
-    }
-    return(list(data = df, metadata = metadata, ssh_session = ssh_session))
-  }
-
-  # WICHTIG: Immer Chunking verwenden, auch für kleine Tabellen
-  # rawToChar() kann bei großen Strings zu Memory-Errors führen
-  # Maximal 10 Chunks verwenden - bei großen Tabellen chunk_size entsprechend anpassen
-  max_chunks <- 10
-  num_chunks <- min(max_chunks, ceiling(total_rows / chunk_size))
-  adjusted_chunk_size <- ceiling(total_rows / num_chunks)
-  if (verbose) {
-    message(sprintf("\U0001f4ca Tabelle enth\u00e4lt %d Zeilen - lade in %d Chunks (Chunk-Gr\u00f6\u00dfe: %d)...",
-                    total_rows, num_chunks, adjusted_chunk_size))
-  }
-
-  all_chunks <- list()
-
-  for (chunk_num in seq_len(num_chunks)) {
-    offset <- (chunk_num - 1) * adjusted_chunk_size
-
-    # Progress anzeigen (überschreibend)
-    rows_loaded <- min(offset + adjusted_chunk_size, total_rows)
-    progress_pct <- round(100 * rows_loaded / total_rows)
-    progress_bar_length <- 20
-    filled <- round(progress_bar_length * rows_loaded / total_rows)
-    bar <- paste0(paste(rep("\u2588", filled), collapse = ""),
-                  paste(rep("\u2591", progress_bar_length - filled), collapse = ""))
-
-    cat(sprintf("\r  \u23f3 [%s] %d%% (%d/%d Zeilen)", bar, progress_pct, rows_loaded, total_rows))
-    flush.console()
-
-    # Alle Chunks bekommen HEADER - wir filtern später beim Lesen
-    # Befehl für SSH-psql mit LIMIT und OFFSET
-    # Wichtig: ORDER BY Primary Key um sicherzustellen, dass LIMIT/OFFSET konsistent ist
-    # NULL is exported as \N, so it differs from an empty string, which CSV writes as an empty field
-    cmd <- remote_psql(sprintf(
-      paste0(
-        '-c \"\\\\copy (SELECT * FROM %s ORDER BY %s LIMIT %d OFFSET %d) ',
-        'TO STDOUT WITH (FORMAT CSV, HEADER true, NULL \'\\\\N\')\" 2>&1; echo \"EXIT_STATUS:$?\"'
-      ),
-      table, order_column, adjusted_chunk_size, offset
-    ))
-
-    result <- ssh::ssh_exec_internal(ssh_session[[1]], cmd)
-    output <- rawToChar(result$stdout)
-    parts <- strsplit(output, "EXIT_STATUS:")[[1]]
-
-    data_part <- parts[1]
-    status <- as.integer(parts[2])
-
-    # Fehlerbehandlung
-    if (status != 0 ||
-          (grepl("error", data_part, ignore.case = TRUE) && grepl("^ERROR:", output, ignore.case = TRUE))) {
-      error_msg <- if (grepl("error", data_part, ignore.case = TRUE)) data_part else "Unbekannter Fehler"
-      message(sprintf("\u274c Fehler bei Chunk %d: %s", chunk_num, error_msg))
-      return(NULL)
-    }
-
-    # Chunk einlesen - alle haben Header
-    # \N is NULL and an empty field is an empty string. A text value that is literally \N arrives
-    # quoted, but read.csv reads it as NA too.
-    # "NA" ist ein String und sollte NICHT als NULL interpretiert werden!
-    # WICHTIG: colClasses = "character" verhindert automatische Typ-Konvertierung
-    # (z.B. führende Nullen bei Tel-Nummern würden sonst verloren gehen)
-    # check.names = FALSE keeps the column names as they are ("Order ID", "_airbyte_raw_id").
-    # blank.lines.skip = FALSE keeps a one-column table's empty strings, which are empty lines;
-    # psql's last newline is dropped, as read.csv would read it as one more empty line.
-    chunk_df <- tryCatch({
-      utils::read.csv(text = sub("\r?\n$", "", data_part), stringsAsFactors = FALSE, header = TRUE,
-                      na.strings = c("\\N"), colClasses = "character",
-                      check.names = FALSE, blank.lines.skip = FALSE)
-    }, error = function(e) {
-      message(sprintf("\u274c Fehler beim Parsen von Chunk %d: %s", chunk_num, e$message))
-      return(NULL)
+  copy_to_file <- function() {
+    target <- file(path, open = "wb")
+    on.exit(close(target))
+    receive_from_server(ssh_session, command, function(bytes) {
+      writeBin(bytes, target)
+      transfer$bytes <- transfer$bytes + length(bytes)
+      if (transfer$bytes - transfer$shown >= 1e6) {
+        transfer$shown <- transfer$bytes
+        cat(sprintf("\r  \u23f3 %.0f MB", transfer$bytes / 1e6))
+        flush.console()
+      }
     })
+  }
+  finished <- tryCatch(copy_to_file(), error = function(e) conditionMessage(e))
+  if (transfer$shown > 0) cat("\n")
 
-    if (is.null(chunk_df)) return(NULL)
+  if (is.character(finished)) {
+    message(sprintf("\u274c Table %s could not be downloaded: %s", table, finished))
+    return(FALSE)
+  }
+  if (!finished) stop_interrupted()
+  # A full disk cuts the file short without an error
+  if (file.size(path) != transfer$bytes) {
+    message(sprintf("\u274c Table %s could not be downloaded: only %.0f of %.0f bytes fit into the temporary folder %s",
+                    table, file.size(path), transfer$bytes, dirname(path)))
+    return(FALSE)
+  }
+  TRUE
+}
 
-    all_chunks[[chunk_num]] <- chunk_df
+#' Write a downloaded table file into its local table
+#'
+#' The values stay text in R. PostgreSQL converts them to the types of the columns, so nothing is
+#' rounded or cut on the way.
+#'
+#' @param con Local DBI connection.
+#' @param schema,table_name The local table; it exists and has the columns.
+#' @param path The file from `download_table_via_ssh()`.
+#' @param columns Names of the file's columns, in its order.
+#' @param chunk_size Rows to read and write at a time.
+#' @return The number of rows written. Stops, naming the table, when a row cannot be read or written.
+#' @noRd
+append_table_file <- function(con, schema, table_name, path, columns, chunk_size = 10000) {
+  # ---- start ---- #
+  written <- new.env()
+  written$rows <- 0
 
-    # Speicher freigeben nach jedem Chunk
-    gc(verbose = FALSE)
-
-    # SSH-Session erneuern nach jedem 5. Chunk um Buffer-Probleme zu vermeiden
-    if (chunk_num %% 5 == 0 && chunk_num < num_chunks) {
-      ssh::ssh_disconnect(ssh_session[[1]])
-      Sys.sleep(1)  # Kurze Pause
-      ssh_session <- connect_to_studyflix_ssh(ssh_key_path = ssh_key_path, preset_ssh_key = preset_ssh_key)
+  write_rows <- function(rows, position) {
+    if (nrow(readr::problems(rows)) > 0) stop("a row of the downloaded file does not have one value per column")
+    when_free(con, function() {
+      DBI::dbAppendTable(con, DBI::Id(schema = schema, table = table_name), as.data.frame(rows))
+    })
+    written$rows <- written$rows + nrow(rows)
+    TRUE # readr stops reading at FALSE
+  }
+  tryCatch(
+    readr::read_csv_chunked(
+      path, callback = readr::SideEffectChunkCallback$new(write_rows), chunk_size = chunk_size,
+      col_names = columns, col_types = readr::cols(.default = readr::col_character()),
+      na = null_in_table_file, trim_ws = FALSE, skip_empty_rows = FALSE, progress = FALSE
+    ),
+    error = function(e) {
+      stop(sprintf("Table %s.%s could not be written, %.0f rows were: %s",
+                   schema, table_name, written$rows, conditionMessage(e)), call. = FALSE)
     }
-  }
-
-  # Neue Zeile nach Progress-Bar
-  cat("\n")
-
-  # Alle Chunks zusammenfügen und Typen anwenden
-  if (verbose) {
-    message("\U0001f517 F\u00fcge Chunks zusammen...")
-  }
-  df <- tryCatch({
-    combined_df <- do.call(rbind, all_chunks)
-    # Typen auf kombinierten DataFrame anwenden (mit robuster Fehlerbehandlung)
-    combined_df <- apply_column_types(combined_df, metadata$data_types)
-    as.data.frame(combined_df, stringsAsFactors = FALSE)
-  }, error = function(e) {
-    message(sprintf("\u274c Fehler beim Zusammenf\u00fcgen der Chunks: %s", e$message))
-    return(NULL)
-  })
-
-  if (!is.null(df)) {
-    if (verbose) {
-      message(sprintf("\u2705 Tabelle %s erfolgreich geladen (%d Zeilen)", table, nrow(df)))
-    }
-    return(list(data = df, metadata = metadata, ssh_session = ssh_session))
-  } else {
-    return(NULL)
-  }
+  )
+  written$rows
 }
 
 #' Whether a production table is a view
@@ -874,7 +1027,7 @@ test_view_or_table <- function(ssh_session, table) {
     schema,
     table_name
   ))
-  result <- ssh::ssh_exec_internal(ssh_session, cmd)
+  result <- run_remote(ssh_session, cmd)
   output <- trimws(rawToChar(result$stdout))
 
   is_view <- tolower(output) == "view"
@@ -883,6 +1036,9 @@ test_view_or_table <- function(ssh_session, table) {
 }
 
 #' Restart every local identity column `id` after its highest value
+#'
+#' Leaves out a table that another program has locked, for example with a TRUNCATE in an open transaction. The
+#' tables that the sync writes have their value already.
 #'
 #' @param con Local DBI connection.
 #' @return `invisible(NULL)`; called for its effect on the identity sequences.
@@ -896,6 +1052,13 @@ postgres_restart_identities <- function(con) {
     WHERE column_name = 'id'
       AND is_identity = 'YES'
       AND table_schema NOT IN ('pg_catalog', 'information_schema')
+      AND NOT EXISTS (
+        SELECT FROM pg_catalog.pg_locks l
+        JOIN pg_catalog.pg_class c ON c.oid = l.relation
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE l.mode = 'AccessExclusiveLock' AND l.granted AND l.pid <> pg_backend_pid()
+          AND n.nspname = table_schema AND c.relname = table_name
+      )
   "
 
   tables <- DBI::dbGetQuery(con, qry)
@@ -908,48 +1071,122 @@ postgres_restart_identities <- function(con) {
     schema <- tables$table_schema[i]
     table <- tables$table_name[i]
 
-    max_id_qry <- sprintf("SELECT MAX(id) FROM %s.%s", DBI::dbQuoteIdentifier(con, schema),
-                          DBI::dbQuoteIdentifier(con, table))
-    max_id <- DBI::dbGetQuery(con, max_id_qry)[[1]]
-
-    if (is.na(max_id)) max_id <- 0
-
-    alter_qry <- sprintf("ALTER TABLE %s.%s ALTER COLUMN id RESTART WITH %s",
-                         DBI::dbQuoteIdentifier(con, schema),
-                         DBI::dbQuoteIdentifier(con, table),
-                         as.character(max_id + 1))
-
-    DBI::dbExecute(con, alter_qry)
-    #message(sprintf("Identity 'id' in %s.%s auf %s gesetzt", schema, table, as.character(max_id + 1)))
+    set_identity_sequence(con, schema, table, "id")
   }
 
   invisible(NULL)
+}
+
+#' Let an identity column continue after its highest value
+#'
+#' With setval() and not ALTER TABLE, which waits for every transaction that has read the table.
+#'
+#' @param con Local DBI connection.
+#' @param schema,table_name,column The identity column.
+#' @return `invisible(NULL)`; called for its effect on the sequence.
+#' @noRd
+set_identity_sequence <- function(con, schema, table_name, column) {
+  # ---- start ---- #
+  table <- paste(quote_pg_names(c(schema, table_name)), collapse = ".")
+  id <- quote_pg_names(column)
+  query_when_free(con, sprintf(
+    "SELECT setval(pg_get_serial_sequence(%s, %s), GREATEST(MAX(%s), 1), COALESCE(MAX(%s) >= 1, FALSE)) FROM %s",
+    DBI::dbQuoteString(con, table), DBI::dbQuoteString(con, column), id, id, table
+  ))
+  invisible(NULL)
+}
+
+# What drop_local_table() says when it cannot get the table in time. PostgreSQL's own message can be in the
+# language of the server
+table_in_use <- "another program is using the table or a view on it"
+
+#' Drop a local table, and keep the definitions of the views that go with it
+#'
+#' The definitions are read once no other program can use the table any more, so that no view gets lost that
+#' somebody has created or changed since the sync began.
+#'
+#' @param con Local DBI connection.
+#' @param table Fully qualified table name, `"schema.table"`; it can be missing.
+#' @param then SQL to run after the drop, with a semicolon at its end.
+#' @return `invisible(NULL)`; called for its effect. All of it is one statement: after an error, the table and
+#'   its views are as they were. The error is `table_in_use` when another program has not freed the table within
+#'   the `lock_timeout` that `postgres_connect()` sets.
+#' @noRd
+drop_local_table <- function(con, table, then = "") {
+  # ---- start ---- #
+  create_dropped_views(con)
+  quoted <- quote_pg_table(table)
+  dropped <- paste0(
+    "unnest(saved_names, saved_definitions) AS saved (name, definition) WHERE saved.name NOT IN (SELECT name FROM (",
+    local_views_query, ") AS still_there)"
+  )
+  DBI::dbExecute(con, paste0("DO $billomatics$
+    DECLARE
+      saved_names text[];
+      saved_definitions text[];
+    BEGIN
+      SET LOCAL client_min_messages = warning;
+      IF to_regclass(", DBI::dbQuoteString(con, quoted), ") IS NOT NULL THEN
+        LOCK TABLE ", quoted, " IN ACCESS EXCLUSIVE MODE;
+        SELECT array_agg(name), array_agg(definition) INTO saved_names, saved_definitions
+        FROM (", local_views_query, ") AS local_views;
+        DROP TABLE ", quoted, " CASCADE;
+      END IF;
+      ", then, "
+      DELETE FROM billomatics_sync.dropped_views WHERE ctid = ANY (ARRAY(
+        SELECT kept.ctid FROM billomatics_sync.dropped_views AS kept, ", dropped, "
+          AND kept.view_name = saved.name AND kept.definition = saved.definition
+        FOR UPDATE OF kept SKIP LOCKED));
+      INSERT INTO billomatics_sync.dropped_views (view_name, definition, dropped_at, try_again)
+      SELECT saved.name, saved.definition, now(), true FROM ", dropped, ";
+    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
+      RAISE EXCEPTION '", table_in_use, "';
+    END $billomatics$"))
+  invisible(NULL)
+}
+
+#' Drop a local table as soon as no other program uses it
+#'
+#' @param con Local DBI connection.
+#' @param table Fully qualified table name, `"schema.table"`.
+#' @return `invisible(NULL)`; called for its effect, that of `drop_local_table()`.
+#' @noRd
+drop_table_when_free <- function(con, table) {
+  # ---- start ---- #
+  when_free(con, function() drop_local_table(con, table), reason = sprintf(paste(
+    "Table %s cannot be replaced yet, because another program is using it or a view on it, for example",
+    "in a transaction in DBeaver that is still open. The sync goes on when that is done; Esc stops the sync."
+  ), table))
 }
 
 #' Write a downloaded table into the local database with its constraints
 #'
 #' Drops and recreates the table from the production metadata: identity column and primary key,
 #' foreign keys to tables of this run, NOT NULL, defaults, indexes, comments, check constraints and
-#' triggers. Then writes the rows in chunks and sets the identity sequence after the highest id.
+#' triggers. Then writes the rows and sets the identity sequence after the highest id. Waits as long as
+#' another program uses the table.
 #'
 #' @param con Local DBI connection.
 #' @param schema,table_name Target schema and table.
-#' @param table_data_with_meta `list(data, metadata, ...)` from `load_postgres_table_via_ssh()`.
+#' @param table_file The rows, a file from `download_table_via_ssh()`.
+#' @param file_columns Names of the file's columns, in its order: all but the generated ones.
+#' @param metadata The table's metadata from `get_table_metadata()`.
 #' @param available_tables Tables of this run, `"schema.table"`; a foreign key to any other table is
 #'   skipped.
-#' @param chunk_size Rows per insert batch.
+#' @param chunk_size Rows to write at a time.
 #' @param verbose `TRUE` reports each step.
-#' @return `NULL`; called for its effect on the local database. Stops when a batch fails to write.
+#' @return `NULL`; called for its effect on the local database. Stops when rows fail to write.
 #' @noRd
-write_table_with_metadata <- function(con, schema, table_name, table_data_with_meta, available_tables,
-                                      chunk_size = 10000, verbose = FALSE) {
+write_table_with_metadata <- function(con, schema, table_name, table_file, file_columns, metadata,
+                                      available_tables, chunk_size = 10000, verbose = FALSE) {
 
-  DBI::dbExecute(con, "SET client_min_messages TO WARNING;")
-  drop_table_query <- sprintf("DROP TABLE IF EXISTS %s.%s CASCADE;", schema, table_name)
-  res <- DBI::dbExecute(con, drop_table_query)
-  DBI::dbExecute(con, "SET client_min_messages TO NOTICE;")
+  drop_table_when_free(con, paste0(schema, ".", table_name))
 
-  meta <- table_data_with_meta$metadata
+  meta <- metadata
+  # Until all rows are there, the record says that the copy is not complete, so the next call downloads a
+  # table again whose writing was interrupted. Once before the table exists, and then with its id
+  record_unfinished <- function() record_local_copy(con, paste0(schema, ".", table_name), version = 0L)
+  record_unfinished()
 
   # Beispiel: identity_columns ist ein data.frame mit Spalten, die Identity bekommen sollen
   if (!is.null(meta$identity_keys) && nrow(meta$identity_keys) > 0) {
@@ -959,11 +1196,11 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     col_name <- NULL
   }
 
-  sql <- generate_pg_create_table_simple(con, table_data_with_meta$data[0, , drop = FALSE], schema = schema,
-                                         table_name = table_name, id_col = col_name,
-                                         generated_cols = meta$generated_columns,
-                                         data_types = meta$data_types)
-  DBI::dbExecute(con, sql)
+  sql <- generate_pg_create_table_simple(con, schema = schema, table_name = table_name,
+                                         data_types = meta$data_types, id_col = col_name,
+                                         generated_cols = meta$generated_columns)
+  execute_when_free(con, sql)
+  record_unfinished()
 
   # Collect metadata
   tbl_id <- DBI::Id(schema = schema, table = table_name)
@@ -992,7 +1229,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     )
 
     tryCatch({
-      DBI::dbExecute(con, query)
+      execute_when_free(con, query)
     }, error = function(e) {
       # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
       cat(sprintf("Fehler beim Erstellen eines Primary Keys: %s\n", e$message))
@@ -1029,7 +1266,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       )
 
       tryCatch({
-        DBI::dbExecute(con, query)
+        execute_when_free(con, query)
       }, error = function(e) {
         # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
         cat(sprintf("Fehler beim Erstellen eines Unique Constraints: %s\n", e$message))
@@ -1058,7 +1295,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       ")
 
         exists <- tryCatch({
-          DBI::dbGetQuery(con, constraint_exists_query)
+          query_when_free(con, constraint_exists_query)
         }, error = function(e) {
           warning(sprintf("FK %s: could not check whether it exists, adding it: %s",
                           constraint_name, conditionMessage(e)), call. = FALSE)
@@ -1079,7 +1316,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
         ")
 
           tryCatch({
-            DBI::dbExecute(con, query)
+            execute_when_free(con, query)
             if (verbose) {
               message(glue::glue("\u2714 FOREIGN KEY added: {table_name} \u2192 {ref_table}"))
             }
@@ -1120,7 +1357,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
 
       # Ausführen der Abfrage
       tryCatch({
-        DBI::dbExecute(con, query)
+        execute_when_free(con, query)
       }, error = function(e) {
         # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
         cat(sprintf("Fehler beim Erstellen eines Not Null Constrains: %s\n", e$message))
@@ -1151,7 +1388,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
         ", sequence_name, schema_quoted, table_name_quoted, DBI::dbQuoteIdentifier(con, col))
 
         tryCatch({
-          DBI::dbExecute(con, sequence_creation_query)
+          execute_when_free(con, sequence_creation_query)
         }, error = function(e) {
           # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
           cat(sprintf("Fehler beim Erstellen einer Sequenz: %s\n", e$message))
@@ -1160,10 +1397,6 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       }
       # Spalten- und Tabellennamen quoten
       col_quoted <- DBI::dbQuoteIdentifier(con, col)
-
-      # Remove type casts (e.g., ::timestamp, ::regclass) from default values
-      # This regex removes everything from :: to the end of the word
-      default <- gsub("::[a-zA-Z_ ]+", "", default)
 
       # Default-Wert roh in SQL einfügen (kein quoting!)
       # Use DBI::SQL() to prevent glue_sql from escaping the default value
@@ -1174,7 +1407,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       )
 
       tryCatch({
-        DBI::dbExecute(con, query)
+        execute_when_free(con, query)
       }, error = function(e) {
         # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
         cat(sprintf("Fehler beim Erstellen eines DEFAULT Values f\u00fcr Spalte '%s': %s\n", col, e$message))
@@ -1191,7 +1424,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       # UNIQUE Indexes überspringen, da diese bereits über UNIQUE CONSTRAINTS erstellt wurden
       if (!grepl("UNIQUE", index_sql)) {
         tryCatch({
-          DBI::dbExecute(con, index_sql)
+          execute_when_free(con, index_sql)
         }, error = function(e) {
           # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
           cat(sprintf("Fehler beim Erstellen eines Index: %s\n", e$message))
@@ -1209,7 +1442,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       .con = con
     )
     tryCatch({
-      DBI::dbExecute(con, query)
+      execute_when_free(con, query)
     }, error = function(e) {
       # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
       cat(sprintf(
@@ -1240,7 +1473,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
         )
 
         tryCatch({
-          DBI::dbExecute(con, query)
+          execute_when_free(con, query)
         }, error = function(e) {
           # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
           cat(sprintf("Fehler beim Erstellen eines Column Comments: %s\n", e$message))
@@ -1261,7 +1494,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       )
 
       tryCatch({
-        DBI::dbExecute(con, query)
+        execute_when_free(con, query)
       }, error = function(e) {
         # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
         cat(sprintf("Fehler beim Erstellen eines CHECK Constraints: %s\n", e$message))
@@ -1275,7 +1508,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
       query <- meta$triggers$trigger_definition[i]
 
       tryCatch({
-        DBI::dbExecute(con, query)
+        execute_when_free(con, query)
       }, error = function(e) {
         cat(sprintf(
           "Fehler beim Erstellen des Triggers '%s': %s\n",
@@ -1296,7 +1529,7 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
         schema_quoted, table_name_quoted
       )
       tryCatch({
-        DBI::dbGetQuery(con, set_sequence_query)
+        query_when_free(con, set_sequence_query)
       }, error = function(e) {
         # Fehlerbehandlung: Gebe eine Nachricht aus, anstatt die Funktion abzubrechen
         cat(sprintf("Fehler beim Definieren einer Sequenz: %s\n", e$message))
@@ -1304,143 +1537,28 @@ write_table_with_metadata <- function(con, schema, table_name, table_data_with_m
     }
   }
 
-  # Write data in chunks to avoid memory issues
-  total_rows <- nrow(table_data_with_meta$data)
+  rows <- append_table_file(con, schema, table_name, table_file, file_columns, chunk_size = chunk_size)
+  if (verbose) message(sprintf("\u2705 %s.%s: %.0f rows written", schema, table_name, rows))
 
-  if (total_rows == 0) {
-    if (verbose) {
-      message("  \u26a0\ufe0f Keine Daten zum Schreiben vorhanden")
-    }
-    set_serial_sequences()
-    return(NULL)
-  }
-
-  # WICHTIG: GENERATED COLUMNS müssen aus den Daten entfernt werden
-  # PostgreSQL berechnet diese automatisch und erlaubt keine manuellen Werte
-  if (!is.null(meta$generated_columns) && nrow(meta$generated_columns) > 0) {
-    gen_col_names <- meta$generated_columns$column_name
-    # Entferne alle GENERATED COLUMNS aus dem DataFrame
-    table_data_with_meta$data <-
-      table_data_with_meta$data[, !names(table_data_with_meta$data) %in% gen_col_names, drop = FALSE]
-    if (verbose) {
-      message(sprintf("  \U0001f527 %d GENERATED COLUMNS entfernt (werden automatisch berechnet)",
-                      length(gen_col_names)))
-    }
-  }
-
-  # Die Tabelle wurde bereits mit GENERATED BY DEFAULT AS IDENTITY erstellt,
-  # daher können wir existierende IDs direkt einfügen
-  # Aber: wir müssen die Identity-Sequenz vorab setzen, damit sie nicht mit den Daten kollidiert
-  if (!is.null(col_name) && col_name %in% names(table_data_with_meta$data)) {
-    # Prüfe auf Duplikate in den Daten
-    id_values <- table_data_with_meta$data[[col_name]]
-    duplicated_ids <- id_values[duplicated(id_values)]
-    if (length(duplicated_ids) > 0 && verbose) {
-      message(sprintf("  \u26a0\ufe0f WARNUNG: %d doppelte IDs in den Daten gefunden!", length(duplicated_ids)))
-      message(sprintf("  Beispiele: %s", paste(head(duplicated_ids, 5), collapse = ", ")))
-      message("  \u2192 Die Daten aus der Produktion enthalten bereits Duplikate!")
-    }
-
-    max_id <- max(id_values, na.rm = TRUE)
-    min_id <- min(id_values, na.rm = TRUE)
-    if (verbose) {
-      message(sprintf("  \U0001f4ca ID-Range: %s bis %s (%d Zeilen)", min_id, max_id, total_rows))
-    }
-
-    # WICHTIG: Sortiere die Daten nach ID, um sicherzustellen, dass jede ID nur in einem Chunk ist
-    # (Verhindert Duplikate über Chunk-Grenzen hinweg)
-    if (!is.unsorted(id_values)) {
-      if (verbose) {
-        message("  \u2713 Daten sind bereits nach ID sortiert")
-      }
-    } else {
-      if (verbose) {
-        message("  \U0001f504 Sortiere Daten nach ID f\u00fcr sichere Chunk-Verarbeitung...")
-      }
-      table_data_with_meta$data <- table_data_with_meta$data[order(table_data_with_meta$data[[col_name]]), ]
-    }
-
-    if (!is.na(max_id) && max_id > 0) {
-      # Nutze die gleiche Logik wie postgres_restart_identities()
-      # Setze die Identity-Sequenz auf MAX(id) + 1
-      tryCatch({
-        alter_qry <- sprintf("ALTER TABLE %s.%s ALTER COLUMN %s RESTART WITH %s",
-                             DBI::dbQuoteIdentifier(con, schema),
-                             DBI::dbQuoteIdentifier(con, table_name),
-                             DBI::dbQuoteIdentifier(con, col_name),
-                             as.character(max_id + 1))
-        DBI::dbExecute(con, alter_qry)
-        if (verbose) {
-          message(sprintf("  \U0001f522 Identity-Sequenz auf %s gesetzt (h\u00f6chste ID + 1)", max_id + 1))
-        }
-      }, error = function(e) {
-        if (verbose) {
-          message("  \u26a0\ufe0f Konnte Identity-Sequenz nicht vorab setzen: ", e$message)
-        }
-      })
-    }
-  }
-
-  if (total_rows <= chunk_size) {
-    # Small table - write in one go
-    DBI::dbAppendTable(
-      conn = con,
-      name = DBI::Id(schema = schema, table = table_name),
-      value = table_data_with_meta$data
-    )
-  } else {
-    # Large table - write in chunks
-    num_chunks <- ceiling(total_rows / chunk_size)
-    if (verbose) {
-      message(sprintf("  \U0001f4dd Schreibe %d Zeilen in %d Batches...", total_rows, num_chunks))
-    }
-
-    # Verwende dbWriteTable mit append=TRUE statt dbAppendTable
-    # dbWriteTable respektiert GENERATED BY DEFAULT besser
-    for (chunk_num in seq_len(num_chunks)) {
-      start_idx <- (chunk_num - 1) * chunk_size + 1
-      end_idx <- min(chunk_num * chunk_size, total_rows)
-
-      chunk_data <- table_data_with_meta$data[start_idx:end_idx, , drop = FALSE]
-
-      tryCatch({
-        DBI::dbWriteTable(
-          conn = con,
-          name = DBI::Id(schema = schema, table = table_name),
-          value = chunk_data,
-          append = TRUE,
-          row.names = FALSE
-        )
-        if (verbose && (chunk_num %% 5 == 0 || chunk_num == num_chunks)) {
-          message(sprintf("    \u2713 Batch %d/%d geschrieben (%d Zeilen)", chunk_num, num_chunks, end_idx))
-        }
-      }, error = function(e) {
-        stop(sprintf("Fehler beim Schreiben von Batch %d: %s", chunk_num, e$message))
-      })
-
-      # Speicher freigeben nach jedem Chunk
-      gc(verbose = FALSE)
-    }
-  }
-
+  # The identity column accepts the ids from production (GENERATED BY DEFAULT)
+  if (!is.null(col_name)) set_identity_sequence(con, schema, table_name, col_name)
   set_serial_sequences()
   return(NULL)
 }
 
-#' The CREATE TABLE statement for a data frame
+#' The CREATE TABLE statement for a production table
 #'
 #' @param con DBI connection, for quoting identifiers.
-#' @param df Data frame whose columns become the table's columns; its rows are not used.
 #' @param schema Schema, or `NULL` for none.
 #' @param table_name Table name.
-#' @param id_col Column created as `BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`, or `NULL`.
+#' @param data_types The columns in order (column_name, data_type), with the types as production spells
+#'   them, e.g. `numeric(12,2)` or `text[]`.
+#' @param id_col Column created as `GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`, or `NULL`.
 #' @param generated_cols Generated columns (column_name, generation_expression), or `NULL`.
-#' @param data_types Column types from the production metadata; a column without one gets a type
-#'   from its R class.
 #' @return The SQL statement, a character string.
 #' @noRd
-generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, id_col = NULL,
-                                            generated_cols = NULL, data_types = NULL) {
+generate_pg_create_table_simple <- function(con, schema = NULL, table_name, data_types, id_col = NULL,
+                                            generated_cols = NULL) {
 
   full_table_name <- if (!is.null(schema)) {
     paste0(DBI::dbQuoteIdentifier(con, schema), ".", DBI::dbQuoteIdentifier(con, table_name))
@@ -1448,50 +1566,10 @@ generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, 
     DBI::dbQuoteIdentifier(con, table_name)
   }
 
-  # Hilfsfunktion: R-Typ → Postgres-Typ (umgekehrtes Mapping)
-  r_to_pg <- function(x, col_name = NULL) {
-    # If we have metadata with udt_name, use it for exact type mapping
-    if (!is.null(data_types) && !is.null(col_name)) {
-      type_info <- data_types[data_types$column_name == col_name, ]
-      if (nrow(type_info) > 0 && "udt_name" %in% names(type_info)) {
-        udt <- type_info$udt_name[1]
-        # Map PostgreSQL udt_name to SQL type
-        if (udt == "timestamptz") {
-          return("TIMESTAMP WITH TIME ZONE")
-        } else if (udt == "timestamp") {
-          return("TIMESTAMP WITHOUT TIME ZONE")
-        } else if (udt == "timetz") {
-          return("TIME WITH TIME ZONE")
-        } else if (udt == "time") {
-          return("TIME WITHOUT TIME ZONE")
-        }
-        # For other types, continue with R type inference below
-      }
-    }
+  col_defs <- vapply(seq_len(nrow(data_types)), function(i) {
+    col <- data_types$column_name[i]
+    col_and_type <- paste(DBI::dbQuoteIdentifier(con, col), data_types$data_type[i])
 
-    # Fallback: Prüfe Klassen
-    if (inherits(x, "integer")) {
-      "INTEGER"
-    } else if (inherits(x, "integer64")) {
-      "BIGINT"
-    } else if (inherits(x, "numeric")) {
-      "DOUBLE PRECISION"
-    } else if (inherits(x, "logical")) {
-      "BOOLEAN"
-    } else if (inherits(x, "Date")) {
-      "DATE"
-    } else if (inherits(x, "POSIXct") || inherits(x, "POSIXlt")) {
-      "TIMESTAMP WITHOUT TIME ZONE"  # Fallback if no metadata available
-    } else if (inherits(x, "hms")) {
-      "TIME WITHOUT TIME ZONE"
-    } else {
-      "TEXT"
-    }
-  }
-
-  cols <- names(df)
-
-  col_defs <- sapply(cols, function(col) {
     # Prüfe ob Spalte eine GENERATED COLUMN ist
     is_generated <- FALSE
     gen_expr <- NULL
@@ -1505,16 +1583,14 @@ generate_pg_create_table_simple <- function(con, df, schema = NULL, table_name, 
 
     if (is_generated) {
       # GENERATED COLUMN
-      pg_type <- r_to_pg(df[[col]], col_name = col)
-      paste0("\"", col, "\" ", pg_type, " GENERATED ALWAYS AS (", gen_expr, ") STORED")
+      paste0(col_and_type, " GENERATED ALWAYS AS (", gen_expr, ") STORED")
     } else if (!is.null(id_col) && col == id_col) {
       # BY DEFAULT erlaubt das Einfügen von existierenden IDs aus der Produktion
-      paste0("\"", col, "\" BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
+      paste(col_and_type, "GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
     } else {
-      pg_type <- r_to_pg(df[[col]], col_name = col)
-      paste0("\"", col, "\" ", pg_type)
+      col_and_type
     }
-  }, USE.NAMES = FALSE)
+  }, character(1))
 
   sql <- paste0(
     "CREATE TABLE ", full_table_name, " (\n  ",
@@ -1581,7 +1657,7 @@ get_requested_views <- function(ssh_session, views) {
       view_full_name
     ))
 
-    result <- ssh::ssh_exec_internal(ssh_session, cmd)
+    result <- run_remote(ssh_session, cmd)
     definition <- trimws(rawToChar(result$stdout))
 
     if (nchar(definition) > 0) {
@@ -1624,36 +1700,494 @@ COPY (
   return(data_result)
 }
 
-#' Create views in the local database
+#' Query for the tables that views read
 #'
-#' @param view_definitions CREATE OR REPLACE VIEW statements from `get_requested_views()`.
-#' @param con Local DBI connection.
-#' @return `NULL`; a view that fails is reported with `message()` and skipped.
+#' @param relations Fully qualified names of views and tables, `"schema.name"`.
+#' @return SQL that lists, as `table_name`, the tables among `relations` and those that the views among them
+#'   read, also through other views.
 #' @noRd
-load_view_definitions_to_new_db <- function(view_definitions, con) {
-  for (view_sql in view_definitions) {
+tables_under_query <- function(relations) {
+  # ---- start ---- #
+  paste0("
+    WITH RECURSIVE relations AS (
+      SELECT c.oid, c.relkind
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname || '.' || c.relname IN (", paste(DBI::dbQuoteString(DBI::ANSI(), relations), collapse = ", "), ")
+      UNION
+      SELECT source.oid, source.relkind
+      FROM relations
+      JOIN pg_catalog.pg_rewrite r ON r.ev_class = relations.oid
+      JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.objid = r.oid
+        AND d.refclassid = 'pg_catalog.pg_class'::regclass
+      JOIN pg_catalog.pg_class source ON source.oid = d.refobjid
+      WHERE relations.relkind = 'v'
+    )
+    SELECT n.nspname || '.' || c.relname AS table_name
+    FROM relations
+    JOIN pg_catalog.pg_class c ON c.oid = relations.oid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'm')")
+}
 
-    # Bessere Regex: Greife nur den View-Namen zwischen CREATE ... VIEW "schema"."view"
-    view_name <- sub('.*?CREATE OR REPLACE VIEW\\s+"([^"]+)"\\."([^"]+)"\\s+AS.*',
-                     "\\1.\\2", view_sql, ignore.case = TRUE)
+#' The tables and views of the local database outside the system schemas
+#'
+#' @param con Local DBI connection.
+#' @return A data frame with name (`"schema.name"`) and is_table.
+#' @noRd
+local_relations <- function(con) {
+  # ---- start ---- #
+  DBI::dbGetQuery(con, "
+    SELECT n.nspname || '.' || c.relname AS name, c.relkind IN ('r', 'p') AS is_table
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT IN ('information_schema', 'pg_catalog')
+  ")
+}
 
-    tryCatch({
-      DBI::dbExecute(con, view_sql)
-      message(sprintf("\u2705 View '%s' erfolgreich erstellt.", view_name))
-    }, error = function(e) {
-      # Prüfen auf Fehlermeldung "relation ... does not exist"
-      if (grepl("relation \"([^\"]+)\" does not exist", e$message, ignore.case = TRUE)) {
-        fehlende_tabelle <- sub(".*relation \"([^\"]+)\" does not exist.*", "\\1", e$message, ignore.case = TRUE)
-        message(sprintf("\u274c Fehler beim Erstellen der View '%s':", view_name))
-        message(sprintf(paste0("   Die Tabelle '%s' fehlt in der lokalen DB. Bitte stelle sicher, ",
-                               "dass diese Tabelle zuerst mit heruntergeladen und geladen wird."),
-                        fehlende_tabelle))
-      } else {
-        message(sprintf("\u274c Fehler beim Erstellen der View '%s':", view_name))
-        message(e$message)
-      }
-    })
+#' Rows of the data frame with the views that a sync creates again
+#'
+#' @param name The views, `"schema.view"`.
+#' @param local_sql The statement that creates each view as it was locally, or `NA`.
+#' @param from_earlier_call `TRUE` for views that an earlier call could not create again.
+#' @return A data frame with these three columns; newly_kept, which `keep_local_definitions()` sets;
+#'   production_sql and production_first, which `add_production_view()` sets; and is_own, from_production,
+#'   created_sql and error, which `restore_local_views()` sets.
+#' @noRd
+view_rows <- function(name, local_sql = rep(NA_character_, length(name)), from_earlier_call = FALSE) {
+  # ---- start ---- #
+  n <- length(name)
+  data.frame(name = name, local_sql = local_sql, from_earlier_call = rep(from_earlier_call, n),
+             newly_kept = rep(FALSE, n), production_sql = rep(NA_character_, n), production_first = rep(FALSE, n),
+             is_own = rep(!from_earlier_call, n), from_production = rep(FALSE, n),
+             created_sql = rep(NA_character_, n), error = rep(NA_character_, n),
+             stringsAsFactors = FALSE)
+}
+
+# The views of the local database, as name and definition: the statement that creates the view
+local_views_query <- paste(
+  "SELECT schemaname || '.' || viewname AS name, 'CREATE OR REPLACE VIEW \"' || replace(schemaname, '\"', '\"\"') ||",
+  "'\".\"' || replace(viewname, '\"', '\"\"') || '\" AS ' || definition AS definition",
+  "FROM pg_catalog.pg_views WHERE schemaname NOT IN ('information_schema', 'pg_catalog')"
+)
+
+#' The views of the local database with the statements that create them
+#'
+#' @param con Local DBI connection.
+#' @return The data frame of `view_rows()`.
+#' @noRd
+local_view_definitions <- function(con) {
+  # ---- start ---- #
+  local_views <- query_when_free(con, local_views_query)
+  view_rows(local_views$name, local_views$definition)
+}
+
+#' Add the views that were dropped and are not back yet
+#'
+#' At the start of a call, those that an earlier call could not create again. A definition can fit again: a view
+#' over two tables fails as long as only one of them has production's types. Later, also those that somebody has
+#' created or changed while the sync ran (see `drop_local_table()`).
+#'
+#' @param con Local DBI connection.
+#' @param views The data frame from `local_view_definitions()`.
+#' @param had_own For each view, `TRUE` when it had its local definition until it was dropped.
+#' @param from_earlier_call `FALSE` once the call itself has dropped views.
+#' @return `views` with a row for each name in `billomatics_sync.dropped_views` that does not exist locally,
+#'   with its newest definition. A view whose name a production table has taken is left out: a script that
+#'   lists the table must never read the old view in its place.
+#' @noRd
+add_dropped_views <- function(con, views, had_own = views$is_own, from_earlier_call = TRUE) {
+  # ---- start ---- #
+  dropped <- when_free(con, function() {
+    if (has_dropped_views(con)) DBI::dbGetQuery(con, "
+      SELECT DISTINCT ON (view_name) view_name, definition, try_again
+      FROM billomatics_sync.dropped_views
+      ORDER BY view_name, dropped_at DESC
+    ")
+  })
+  if (is.null(dropped)) return(views)
+  dropped <- dropped[dropped$try_again & !dropped$view_name %in% local_relations(con)$name, ]
+  known <- match(dropped$view_name, views$name)
+  for (i in which(!is.na(known) & !dropped$definition %in% views$local_sql)) {
+    row <- known[i]
+    if (identical(dropped$definition[i], views$created_sql[row])) {
+      # Not somebody's change but production's version, which this call has created and dropped once more
+      forget_dropped_view(con, views$name[row], views$created_sql[row])
+      next
+    }
+    # Somebody has changed the view. Its definition before is only needed if the view did not have it any more
+    if (views$newly_kept[row] && had_own[row]) forget_dropped_view(con, views$name[row], views$local_sql[row])
+    views[row, c("local_sql", "from_earlier_call", "newly_kept")] <- list(dropped$definition[i], FALSE, FALSE)
   }
+  is_new <- is.na(known)
+  rbind(views, view_rows(dropped$view_name[is_new], dropped$definition[is_new], from_earlier_call = from_earlier_call))
+}
+
+#' Keep the definitions of the local views as long as the sync runs
+#'
+#' @param con Local DBI connection.
+#' @param views The data frame from `add_dropped_views()`.
+#' @return `views` with newly_kept, `TRUE` for a definition that was not in `billomatics_sync.dropped_views`
+#'   before, or that another program is deleting there. `report_views()` removes the definitions that need not
+#'   stay.
+#' @noRd
+keep_local_definitions <- function(con, views) {
+  # ---- start ---- #
+  for (i in which(!views$from_earlier_call)) {
+    views$newly_kept[i] <- keep_dropped_view(con, views$name[i], views$local_sql[i], if_changing = TRUE)
+  }
+  views
+}
+
+#' Production's definitions of several views
+#'
+#' @param names Fully qualified names, `"schema.view"`.
+#' @param ssh_key_path,passphrase The SSH key and its passphrase, as for `connect_to_studyflix_ssh()`.
+#' @return A data frame with name and sql, the statement that creates the view. A name that is no view on
+#'   production is left out; when production cannot be asked, the data frame is empty, with a message.
+#' @noRd
+production_view_definitions <- function(names, ssh_key_path, passphrase) {
+  # ---- start ---- #
+  query <- paste0(
+    "SELECT schemaname, viewname, definition FROM pg_catalog.pg_views WHERE schemaname || '.' || viewname IN (",
+    paste(DBI::dbQuoteString(DBI::ANSI(), names), collapse = ", "), ")"
+  )
+  found <- tryCatch({
+    ssh_session <- connect_to_studyflix_ssh(ssh_key_path = ssh_key_path, preset_ssh_key = passphrase)
+    on.exit(try(ssh::ssh_disconnect(ssh_session[[1]]), silent = TRUE))
+    query_production(query, ssh_session[[1]])
+  }, error = function(e) {
+    message(sprintf("\u26a0 Production could not be asked for the views %s: %s", paste(names, collapse = ", "),
+                    conditionMessage(e)))
+    data.frame(schemaname = character(), viewname = character(), definition = character())
+  })
+  data.frame(
+    name = sprintf("%s.%s", found$schemaname, found$viewname),
+    sql = sprintf("CREATE OR REPLACE VIEW %s.%s AS %s", quote_pg_names(found$schemaname),
+                  quote_pg_names(found$viewname), found$definition),
+    stringsAsFactors = FALSE
+  )
+}
+
+#' Add production's definition of a view
+#'
+#' @param views The data frame from `local_view_definitions()`.
+#' @param name The view, `"schema.view"`; it may be new.
+#' @param sql The statement that creates it.
+#' @param first `TRUE` when it replaces the local definition, `FALSE` when it only stands in for one that
+#'   no longer fits. Without a local definition it is always the first one.
+#' @return `views` with the statement in production_sql, and with production_first.
+#' @noRd
+add_production_view <- function(views, name, sql, first) {
+  # ---- start ---- #
+  if (!name %in% views$name) views <- rbind(views, view_rows(name))
+  row <- views$name == name
+  views$production_sql[row] <- sql
+  views$production_first[row] <- first | is.na(views$local_sql[row])
+  views
+}
+
+#' Create the views that are missing, and those that get production's definition
+#'
+#' A view comes back with its local definition; production's stands in when that no longer fits. With
+#' production_first it is the other way round, also for a view that exists. A local table with the name of a
+#' production view is replaced by the view, and stays when the view cannot be created. A view or table that
+#' exists and that another program holds up counts as failed after the `lock_timeout` of the sync.
+#'
+#' @param con Local DBI connection.
+#' @param state An environment with `views`, the data frame of `view_rows()`.
+#' @param wait `TRUE` goes on, with a message, until no other program holds up a missing view any more; `FALSE`
+#'   counts such a view as failed too. Either way, production's definition does not stand in for it.
+#' @return `invisible(NULL)`. `state$views` then has is_own, `TRUE` for a view that has its local definition;
+#'   from_production, `TRUE` for one that has production's; created_sql, the statement that would create that one
+#'   again; and error, `NA` for a view that is as it should be. One whose production definition had to go first
+#'   and failed has an error and can still exist as it was. When Esc or an error ends the function, `state$views`
+#'   says what was done until then; a view that is still missing can then have no error.
+#' @noRd
+restore_local_views <- function(con, state, wait = TRUE) {
+  # ---- start ---- #
+  views <- state$views
+  on.exit(state$views <- views)
+  error_of <- function(code) {
+    tryCatch({
+      force(code)
+      NA_character_
+    }, error = function(e) conditionMessage(e))
+  }
+  create_from_production <- function(name, sql, tables) {
+    error <- if (name %in% tables) {
+      # When the view fails, the table is not dropped either. A second semicolon after the definition is an error
+      error_of(drop_local_table(con, name, then = paste0(sub("[;[:space:]]+$", "", sql), ";")))
+    } else {
+      error_of(DBI::dbExecute(con, sql))
+    }
+    if (is.na(error)) message(sprintf("\u2705 View %s created.", name))
+    error
+  }
+  # Of this view only: to read a definition waits for another program that has changed the view. NA for a
+  # materialized view
+  local_sql_of <- function(name) {
+    of_view <- paste0(local_views_query, " AND schemaname || '.' || viewname = ", DBI::dbQuoteString(con, name))
+    query_when_free(con, of_view)$definition[1]
+  }
+  views$error <- rep(NA_character_, nrow(views))
+  has_production <- character()
+  told <- FALSE
+
+  # A view can fail because one that it reads is not back yet, so it goes on as long as one more succeeds
+  repeat {
+    # Noted first: the next statement can wait for another program, and Esc can end it there
+    had_own <- views$is_own
+    views$is_own[!views$name %in% local_relations(con)$name] <- FALSE
+    views <- add_dropped_views(con, views, had_own, from_earlier_call = FALSE)
+    relations <- local_relations(con)
+    tables <- relations$name[relations$is_table]
+    is_missing <- !views$name %in% relations$name
+    views$is_own[is_missing] <- FALSE
+    # Another program can have created a view that failed before
+    views$error[!is_missing & !views$production_first] <- NA_character_
+    open <- which((views$production_first & !views$name %in% has_production) | is_missing)
+    progress <- FALSE
+    held_up <- FALSE
+    for (i in open) {
+      if (views$production_first[i]) {
+        views$error[i] <- create_from_production(views$name[i], views$production_sql[i], tables)
+        if (is.na(views$error[i])) {
+          # Noted first: the query below can wait for another program, and Esc can end it there
+          views[i, c("is_own", "from_production")] <- list(FALSE, TRUE)
+          views$created_sql[i] <- local_sql_of(views$name[i])
+          has_production <- c(has_production, views$name[i])
+          progress <- TRUE
+          next
+        }
+        if (is_missing[i] && is_lock_timeout(views$error[i])) {
+          held_up <- TRUE
+          if (wait) next
+        }
+      }
+      if (is_missing[i] && !is.na(views$local_sql[i])) {
+        local_error <- error_of(DBI::dbExecute(con, views$local_sql[i]))
+        if (is.na(local_error)) {
+          views[i, c("is_own", "from_production")] <- list(TRUE, FALSE)
+          progress <- TRUE
+        }
+        if (is_lock_timeout(local_error)) held_up <- TRUE
+        if (!views$production_first[i]) views$error[i] <- local_error
+      }
+    }
+
+    # No other local definition fits, so production's stands in for one, and the local ones are tried again.
+    # Not while another program holds up a view: its own definition can still fit, and those that read it too.
+    # A view that reads another missing one comes last: its own definition can fit once that one is back
+    if (!progress && !held_up) {
+      stand_ins <- which(is_missing & !views$production_first & !is.na(views$production_sql))
+      reads_missing <- vapply(stand_ins, function(i) {
+        others <- setdiff(views$name[is_missing], views$name[i])
+        any(vapply(others, grepl, logical(1), x = views$local_sql[i], fixed = TRUE))
+      }, logical(1))
+      for (i in stand_ins[order(reads_missing)]) {
+        views$error[i] <- create_from_production(views$name[i], views$production_sql[i], tables)
+        if (is.na(views$error[i])) {
+          views$from_production[i] <- TRUE
+          views$created_sql[i] <- local_sql_of(views$name[i])
+          progress <- TRUE
+          break
+        }
+        held_up <- is_lock_timeout(views$error[i])
+        if (held_up) break
+      }
+    }
+    if (progress) next
+    if (!held_up || !wait) break
+    told <- wait_for_others(con, told)
+  }
+  invisible(NULL)
+}
+
+#' Set how long a statement waits for a lock
+#'
+#' @param con Local DBI connection.
+#' @param limit The new setting, e.g. `"2s"`; `"0"` is no limit.
+#' @return The setting before.
+#' @noRd
+set_lock_timeout <- function(con, limit) {
+  # ---- start ---- #
+  before <- DBI::dbGetQuery(con, "SELECT current_setting('lock_timeout') AS lock_timeout")$lock_timeout
+  DBI::dbExecute(con, sprintf("SET lock_timeout = '%s'", limit))
+  before
+}
+
+#' Report the views that did not come back as they were, and keep only their definitions
+#'
+#' @param con Local DBI connection.
+#' @param views The data frame that `restore_local_views()` has left in its `state`.
+#' @param production_asked `FALSE` when the call has not looked for production's definitions; the message then
+#'   says how to get one.
+#' @param interrupted `TRUE` when Esc has ended `restore_local_views()`. The definitions are then only reported,
+#'   and all of them stay kept: `views` can lack one that somebody has changed while the sync ran.
+#' @return The names of the views that failed and do not exist locally any more.
+#' @noRd
+report_views <- function(con, views, production_asked = TRUE, interrupted = FALSE) {
+  # ---- start ---- #
+  relations <- local_relations(con)
+  tables <- relations$name[relations$is_table]
+  if (interrupted) {
+    views$error[!views$name %in% relations$name & is.na(views$error)] <- "the call ended before its turn came."
+  }
+
+  # A view that is there with its local definition has it itself. One that got production's on purpose keeps
+  # its local definition only if an earlier call had kept it
+  is_view <- views$name %in% setdiff(relations$name, tables)
+  not_needed <- is_view & (views$is_own | (views$from_production & views$production_first & views$newly_kept))
+  if (!interrupted) {
+    for (i in which(!is.na(views$local_sql) & not_needed)) forget_dropped_view(con, views$name[i], views$local_sql[i])
+  }
+
+  for (i in which(!is.na(views$local_sql) & is.na(views$error))) {
+    name <- views$name[i]
+    is_table <- name %in% tables
+    replaced <- if (is_table) {
+      "it is a table on production, so it is one here now."
+    } else if (views$from_production[i] && !views$production_first[i]) {
+      "its local definition no longer fits, so it has production's now."
+    } else if (!views$from_production[i] && !views$is_own[i]) {
+      "another program has created it anew while the sync ran."
+    }
+    if (!is.null(replaced)) {
+      if (!interrupted) keep_dropped_view(con, name, views$local_sql[i], try_again = !is_table)
+      message(sprintf("\u2139\ufe0f View %s: %s The local definition is kept in billomatics_sync.dropped_views.",
+                      name, replaced))
+    } else if (views$from_earlier_call[i] && !views$from_production[i]) {
+      message(sprintf("\u2705 View %s, which an earlier call had lost, is back.", name))
+    }
+  }
+
+  failed <- which(!is.na(views$error))
+  for (i in failed) {
+    name <- views$name[i]
+    if (name %in% relations$name) {
+      is_table <- name %in% tables
+      message(sprintf("\u26a0 Production's view %s could not be created here: %s The local %s is kept.",
+                      name, views$error[i], if (is_table) "table" else "view"))
+      # As an older copy, every call would try it again. That is only right when the table was in use
+      if (is_table && !grepl(table_in_use, views$error[i], fixed = TRUE)) record_local_copy(con, name)
+      next
+    }
+    advice <- ""
+    if (grepl("relation .* does not exist", views$error[i])) advice <- " Add the missing table to needed_tables."
+    if (!production_asked) {
+      advice <- paste(advice, "If production has the view, list it in needed_tables to get production's version.")
+    }
+    if (!is.na(views$local_sql[i])) {
+      if (!interrupted) keep_dropped_view(con, name, views$local_sql[i])
+      advice <- paste(advice, "Its local definition is kept in billomatics_sync.dropped_views, and the next",
+                      "call tries it again. Delete it there if you do not need the view.")
+    }
+    message(sprintf("\u26a0 View %s could not be created: %s%s", name, views$error[i], advice))
+  }
+  setdiff(views$name[failed], relations$name)
+}
+
+#' Keep the definition of a local view that cannot be created again
+#'
+#' The definitions are in the local database, in `billomatics_sync.dropped_views`.
+#'
+#' @param con Local DBI connection.
+#' @param name The view, `"schema.view"`.
+#' @param sql The statement that created it.
+#' @param try_again `FALSE` when the definition is only kept for the user to look up, because a production
+#'   table has the view's name now; `TRUE` when the next calls try to create the view again.
+#' @param if_changing What happens when another program is changing or deleting the kept definition in a
+#'   transaction that is still open. `FALSE` leaves the definition to that program. `TRUE` keeps it once more, so
+#'   that it is there whatever the other program does.
+#' @return `TRUE` when the definition was not kept before, otherwise `FALSE`, invisibly.
+#' @noRd
+keep_dropped_view <- function(con, name, sql, try_again = TRUE, if_changing = FALSE) {
+  # ---- start ---- #
+  # The same definition once, as a view can be dropped by several calls, with the time of the last one:
+  # add_dropped_views() takes the newest definition
+  newly_kept <- when_free(con, function() {
+    create_dropped_views(con)
+    kept_before <- DBI::dbExecute(con, paste0(
+      "UPDATE billomatics_sync.dropped_views SET dropped_at = now(), try_again = ", try_again,
+      " WHERE ", unlocked_definition(con, name, sql)
+    ))
+    kept_before == 0 && DBI::dbExecute(con, paste0(
+      "INSERT INTO billomatics_sync.dropped_views (view_name, definition, dropped_at, try_again) SELECT ",
+      DBI::dbQuoteString(con, name), ", ", DBI::dbQuoteString(con, sql), ", now(), ", try_again,
+      if (!if_changing) {
+        paste0(" WHERE NOT EXISTS (SELECT FROM billomatics_sync.dropped_views WHERE ",
+               kept_definition(con, name, sql), ")")
+      }
+    )) > 0
+  })
+  invisible(newly_kept)
+}
+
+#' Remove a definition from the kept ones, because its view is back
+#'
+#' One that another program is changing stays: that program may be deleting it, and it does no harm.
+#'
+#' @param con Local DBI connection.
+#' @param name The view, `"schema.view"`.
+#' @param sql The statement that created it.
+#' @return `invisible(NULL)`; called for its effect.
+#' @noRd
+forget_dropped_view <- function(con, name, sql) {
+  # ---- start ---- #
+  execute_when_free(con, paste0(
+    "DELETE FROM billomatics_sync.dropped_views WHERE ", unlocked_definition(con, name, sql)
+  ))
+  invisible(NULL)
+}
+
+#' SQL condition for a kept definition
+#'
+#' @param con Local DBI connection.
+#' @param name The view, `"schema.view"`.
+#' @param sql The statement that created it.
+#' @return The condition for the rows of `billomatics_sync.dropped_views` with this definition.
+#' @noRd
+kept_definition <- function(con, name, sql) {
+  # ---- start ---- #
+  paste0("view_name = ", DBI::dbQuoteString(con, name), " AND definition = ", DBI::dbQuoteString(con, sql))
+}
+
+#' SQL condition for a kept definition that no other program is changing
+#'
+#' @param con,name,sql As for `kept_definition()`.
+#' @return The condition; a statement with it does not wait for another program that has locked such a row.
+#' @noRd
+unlocked_definition <- function(con, name, sql) {
+  # ---- start ---- #
+  paste0("ctid = ANY (ARRAY(SELECT ctid FROM billomatics_sync.dropped_views WHERE ",
+         kept_definition(con, name, sql), " FOR UPDATE SKIP LOCKED))")
+}
+
+#' Create the table with the definitions of dropped views
+#'
+#' @param con Local DBI connection.
+#' @return `invisible(NULL)`; called for its effect. Does nothing when the table exists.
+#' @noRd
+create_dropped_views <- function(con) {
+  # ---- start ---- #
+  if (has_dropped_views(con)) return(invisible(NULL))
+  DBI::dbExecute(con, "CREATE SCHEMA IF NOT EXISTS billomatics_sync")
+  DBI::dbExecute(con, paste(
+    "CREATE TABLE IF NOT EXISTS billomatics_sync.dropped_views (view_name text NOT NULL,",
+    "definition text NOT NULL, dropped_at timestamptz NOT NULL, try_again boolean NOT NULL)"
+  ))
+  invisible(NULL)
+}
+
+#' Whether the local database has the table with the definitions of dropped views
+#'
+#' @param con Local DBI connection.
+#' @return `TRUE` or `FALSE`.
+#' @noRd
+has_dropped_views <- function(con) {
+  # ---- start ---- #
+  DBI::dbExistsTable(con, DBI::Id(schema = "billomatics_sync", table = "dropped_views"))
 }
 
 #' Create production functions in the local database
@@ -1688,7 +2222,7 @@ load_functions_to_new_db <- function(function_string, con, verbose = FALSE) {
 
       # Führe die Funktionsdefinition aus
       loaded <- tryCatch({
-        DBI::dbExecute(con, function_code)
+        execute_when_free(con, function_code)
         TRUE
       }, error = function(e) {
         if (verbose) {
@@ -1757,7 +2291,7 @@ sync_schemas_to_local <- function(con, ssh_session, verbose = FALSE) {
     schema <- trimws(schema)
     if (nchar(schema) == 0) next
     tryCatch({
-      DBI::dbExecute(con, sprintf('CREATE SCHEMA IF NOT EXISTS "%s";', schema))
+      execute_when_free(con, sprintf('CREATE SCHEMA IF NOT EXISTS "%s";', schema))
       created <- created + 1
     }, error = function(e) {
       if (verbose) message(sprintf("\u26a0\ufe0f Schema '%s' konnte nicht angelegt werden: %s", schema, e$message))
@@ -1823,7 +2357,7 @@ execute_functions_query <- function(query, ssh_session) {
   psql_command <- remote_psql(sprintf("<<'EOF'\n%s\nEOF", query))
 
   # Execute the query over SSH
-  result <- ssh::ssh_exec_internal(ssh_session, psql_command)
+  result <- run_remote(ssh_session, psql_command)
 
   output_text <- rawToChar(result$stdout)
 
@@ -1846,13 +2380,31 @@ execute_psql_query <- function(query, ssh_session) {
   psql_command <- remote_psql(sprintf("-A -F '|' -P footer=off -c \"%s\"", query))
 
   # Execute the query over SSH
-  result <- ssh::ssh_exec_internal(ssh_session, psql_command)
+  result <- run_remote(ssh_session, psql_command)
 
   # Return the result as a character string
   data_result <- rawToChar(result$stdout)
 
   result <- parse_pg_meta(data_result)
   return(result)
+}
+
+#' Run a query on the production database and read its result exactly
+#'
+#' The result comes as CSV, so names and values with `|`, blanks at the ends or line breaks stay as they are.
+#'
+#' @param query One SELECT, without a semicolon.
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @return A data frame of character columns, with NULL as `""`; without rows, its columns are still there.
+#' @noRd
+query_production <- function(query, ssh_session) {
+  # ---- start ---- #
+  command <- remote_psql_script(
+    paste0("COPY (", query, "\n) TO STDOUT WITH (FORMAT csv, HEADER, FORCE_QUOTE *, ENCODING 'UTF8');")
+  )
+  result <- run_remote(ssh_session, command)
+  as.data.frame(readr::read_csv(result$stdout, col_types = readr::cols(.default = readr::col_character()),
+                                na = character(), trim_ws = FALSE, progress = FALSE))
 }
 
 #' The metadata of a production table
@@ -1871,36 +2423,25 @@ get_table_metadata <- function(table, ssh_session) {
 
   # Error Handling
   tryCatch({
-    # Data Types - use udt_name to distinguish timestamp vs timestamptz
+    # The columns with their exact types, e.g. numeric(12,2) or text[]. From pg_catalog, because
+    # information_schema leaves out a type's length and precision and has no materialized views.
     data_type_query <- sprintf("
-      SELECT column_name, data_type, udt_name
-      FROM information_schema.columns
-      WHERE table_name = '%s' AND table_schema = '%s';", table_name, schema)
-    data_types <- execute_psql_query(data_type_query, ssh_session)
-
-    # Fallback für Materialized Views (nicht in information_schema enthalten)
-    if (is.null(data_types) || nrow(data_types) == 0) {
-      pg_catalog_type_query <- sprintf("
-        SELECT a.attname AS column_name,
-               pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
-               t.typname AS udt_name
-        FROM pg_catalog.pg_attribute a
-        JOIN pg_catalog.pg_class c ON a.attrelid = c.oid
-        JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
-        JOIN pg_catalog.pg_type t ON a.atttypid = t.oid
-        WHERE c.relname = '%s'
-          AND n.nspname = '%s'
-          AND a.attnum > 0
-          AND NOT a.attisdropped
-        ORDER BY a.attnum;", table_name, schema)
-      data_types <- execute_psql_query(pg_catalog_type_query, ssh_session)
-    }
+      SELECT a.attname AS column_name,
+             pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type
+      FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_class c ON a.attrelid = c.oid
+      JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
+      WHERE c.relname = '%s'
+        AND n.nspname = '%s'
+        AND a.attnum > 0
+        AND NOT a.attisdropped
+      ORDER BY a.attnum", table_name, schema)
+    data_types <- query_production(data_type_query, ssh_session)
 
     # Primary keys, foreign keys and unique constraints come from pg_catalog.
     # information_schema shows them only on tables where the role holds a
     # privilege other than SELECT, so the read-only sync role would get none
-    # (checked 21.10.2026: 0 of raw's 126 primary keys). The PK also orders the
-    # chunked pulls in load_postgres_table_via_ssh().
+    # (checked 21.10.2026: 0 of raw's 126 primary keys).
 
     # Abfrage nur für Primary Keys (über constraint_type, nicht Namenskonvention)
     pk_query <- sprintf("
@@ -2027,7 +2568,7 @@ ORDER BY con.conname, k.ord;
       ),
       table_name, schema
     ))
-    result <- ssh::ssh_exec_internal(ssh_session, gen_col_cmd)
+    result <- run_remote(ssh_session, gen_col_cmd)
     gen_csv <- rawToChar(result$stdout)
     generated_columns <- if (nchar(trimws(gen_csv)) > 0 && grepl("column_name", gen_csv)) {
       read.csv(text = gen_csv, stringsAsFactors = FALSE)
@@ -2139,98 +2680,304 @@ parse_column_data_types <- function(raw_output_string) {
   return(parsed)
 }
 
-#' Convert text columns to the R types of their PostgreSQL types
+# The PostgreSQL advisory lock of the sync: a number that nothing else uses in the local database
+local_sync_lock <- 909209L
+
+#' Take the lock of the sync if no other R session has it
 #'
-#' @param df Data frame with the columns as text, as read from psql's CSV.
-#' @param type_info Data frame with column_name, data_type and, when available, udt_name.
-#' @return df with each listed column converted; timestamps are read as UTC. A column of an
-#'   unknown type, or one that fails to convert, stays text.
+#' @param con Local DBI connection, not a pool: the lock belongs to the connection.
+#' @return `TRUE` when the connection has the lock now, otherwise `FALSE`.
 #' @noRd
-apply_column_types <- function(df, type_info) {
-  for (i in seq_len(nrow(type_info))) {
+try_sync_lock <- function(con) {
+  # ---- start ---- #
+  DBI::dbGetQuery(con, sprintf("SELECT pg_try_advisory_lock(%d) AS locked", local_sync_lock))$locked
+}
 
-    col <- type_info$column_name[i]
-    # Use udt_name if available (more precise), fallback to data_type
-    type <- if ("udt_name" %in% names(type_info) && !is.na(type_info$udt_name[i])) {
-      type_info$udt_name[i]
-    } else {
-      type_info$data_type[i]
-    }
+#' Wait until the sync of another R session has ended, and take its lock
+#'
+#' @param con Local DBI connection, not a pool.
+#' @return `invisible(NULL)`; called for its effect.
+#' @noRd
+wait_for_sync_lock <- function(con) {
+  # ---- start ---- #
+  message("\u23f3 Another R session is syncing tables into the local database. ",
+          "This call goes on when that one is done; Esc stops the wait.")
+  # Not pg_advisory_lock(), which Esc cannot stop
+  while (!try_sync_lock(con)) pause_for_sync()
+  invisible(NULL)
+}
 
-    if (!col %in% names(df)) next
-
-    raw_values <- df[[col]]
-    # WICHTIG: NULL-Werte werden bereits beim CSV-Import erkannt (na.strings = c("\\N"))
-    # Hier findet KEINE String-zu-NULL-Konvertierung mehr statt!
-    # Alle Strings (auch "", "NULL", "NA", "NaN") bleiben erhalten.
-
-    # Konvertierung mit Fehlerbehandlung - bei Fehler bleiben Werte als character
-    df[[col]] <- tryCatch({
-      switch(type,
-        "text" = as.character(raw_values),
-        "varchar" = as.character(raw_values),
-        "char" = as.character(raw_values),
-        "integer" = as.integer(raw_values),
-        "int4" = as.integer(raw_values),
-        "bigint" = bit64::as.integer64(raw_values),
-        "int8" = bit64::as.integer64(raw_values),
-        "smallint" = as.integer(raw_values),
-        "int2" = as.integer(raw_values),
-        "numeric" = as.numeric(raw_values),
-        "decimal" = as.numeric(raw_values),
-        "real" = as.numeric(raw_values),
-        "float4" = as.numeric(raw_values),
-        "double precision" = as.numeric(raw_values),
-        "float8" = as.numeric(raw_values),
-        "bool" = ifelse(raw_values %in% c("t", "f", "true", "false", "TRUE", "FALSE"),
-                        tolower(raw_values) %in% c("t", "true"), NA),
-        "boolean" = ifelse(raw_values %in% c("t", "f", "true", "false", "TRUE", "FALSE"),
-                           tolower(raw_values) %in% c("t", "true"), NA),
-        "timestamp" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
-          "%Y-%m-%d %H:%M:%S",
-          "%Y-%m-%dT%H:%M:%S",
-          "%Y-%m-%d"
-        )),
-        "timestamp without time zone" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
-          "%Y-%m-%d %H:%M:%S",
-          "%Y-%m-%dT%H:%M:%S",
-          "%Y-%m-%d"
-        )),
-        "timestamptz" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
-          "%Y-%m-%d %H:%M:%S%z",
-          "%Y-%m-%dT%H:%M:%S%z",
-          "%Y-%m-%d %H:%M:%S",
-          "%Y-%m-%dT%H:%M:%S"
-        )),
-        "timestamp with time zone" = as.POSIXct(raw_values, tz = "UTC", tryFormats = c(
-          "%Y-%m-%d %H:%M:%S%z",
-          "%Y-%m-%dT%H:%M:%S%z",
-          "%Y-%m-%d %H:%M:%S",
-          "%Y-%m-%dT%H:%M:%S"
-        )),
-        # psql sends a date as "YYYY-MM-DD" text (an empty table gives an all-NA column): tz has no effect
-        "date" = as.Date(raw_values), # nolint: as_date_tz_linter.
-        "time" = hms::as_hms(raw_values),
-        "time without time zone" = hms::as_hms(raw_values),
-        "timetz" = hms::as_hms(raw_values),
-        "json" = raw_values,  # optional: jsonlite::fromJSON(raw_values)
-        "jsonb" = raw_values,
-        "uuid" = as.character(raw_values),
-        "bytea" = raw_values,  # falls gewünscht: base64decode oder raw
-        {
-          message(glue::glue("Unbekannter Datentyp: {type}, wird als character behandelt."))
-          as.character(raw_values)
-        }
-      )
-    }, error = function(e) {
-      # Bei Konvertierungsfehler: Werte als character belassen
-      message(sprintf(paste0("\u26a0\ufe0f Fehler bei Konvertierung von Spalte '%s' zu Typ '%s': %s - ",
-                             "Spalte bleibt als character"),
-                      col, type, e$message))
-      as.character(raw_values)
+#' Run statements, and wait with a message as long as another program holds them up
+#'
+#' A statement fails after the `lock_timeout` that `postgres_connect()` sets, when another program has a
+#' transaction open that uses the same table, view or row. It is then tried again until it goes through. Esc
+#' works in the pauses, also inside of `suspendInterrupts()`.
+#'
+#' @param con Local DBI connection.
+#' @param run A function without arguments that runs the statements. It is called again after a statement that
+#'   had to wait too long, so those before it must be fit to run twice.
+#' @param reason The message to the user, shown once; by default, it names what the other programs use.
+#' @return The value of `run()`. Any other error goes on to the caller.
+#' @noRd
+when_free <- function(con, run, reason = used_by_others(con)) {
+  # ---- start ---- #
+  told <- FALSE
+  repeat {
+    result <- tryCatch(list(run()), error = function(e) {
+      if (!is_lock_timeout(conditionMessage(e))) stop(e)
+      NULL
     })
+    if (!is.null(result)) return(invisible(result[[1]]))
+    told <- wait_for_others(con, told, reason)
   }
-  return(df)
+}
+
+#' Tell the user once that another program holds up the sync, and pause
+#'
+#' Esc works in the pause, also inside of `suspendInterrupts()`.
+#'
+#' @param con Local DBI connection.
+#' @param told `TRUE` when the user has seen the message.
+#' @param reason The message; by default, it names what the other programs use.
+#' @return `TRUE`, the value of `told` for the next pause.
+#' @noRd
+wait_for_others <- function(con, told, reason = used_by_others(con)) {
+  # ---- start ---- #
+  if (!told) rlang::inform(paste("\u23f3", reason), class = "billomatics_waiting")
+  allowInterrupts(pause_for_sync())
+  TRUE
+}
+
+#' Run one statement with `when_free()`
+#'
+#' @param con Local DBI connection.
+#' @param sql The statement.
+#' @return The number of changed rows, invisibly.
+#' @noRd
+execute_when_free <- function(con, sql) {
+  # ---- start ---- #
+  when_free(con, function() DBI::dbExecute(con, sql))
+}
+
+#' Run one query with `when_free()`
+#'
+#' @param con Local DBI connection.
+#' @param sql The query.
+#' @return Its result, a data frame, invisibly.
+#' @noRd
+query_when_free <- function(con, sql) {
+  # ---- start ---- #
+  when_free(con, function() DBI::dbGetQuery(con, sql))
+}
+
+#' Whether a statement failed because another program had something locked
+#'
+#' RPostgres passes on only the text of an error, and that is in the language of the server.
+#'
+#' @param text The error message, in English or German. In another language, the sync stops with the error.
+#' @return `TRUE` or `FALSE`.
+#' @noRd
+is_lock_timeout <- function(text) {
+  # ---- start ---- #
+  grepl(paste(c(table_in_use, "canceling statement due to lock timeout", "storniere Anfrage wegen .* einer Sperre",
+                "ERROR: +deadlock detected", "FEHLER: +Verklemmung \\(Deadlock\\) entdeckt"), collapse = "|"), text)
+}
+
+#' The message for a statement that another program holds up
+#'
+#' @param con Local DBI connection.
+#' @return The message. It names the tables and views that other connections have changed in an open
+#'   transaction, at most five of them, or else those that they have read.
+#' @noRd
+used_by_others <- function(con) {
+  # ---- start ---- #
+  used <- DBI::dbGetQuery(con, "
+    SELECT n.nspname || '.' || c.relname AS name,
+      bool_or(l.mode NOT IN ('AccessShareLock', 'RowShareLock', 'ShareUpdateExclusiveLock')) AS is_changed
+    FROM pg_catalog.pg_locks l
+    JOIN pg_catalog.pg_class c ON c.oid = l.relation
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE l.granted AND l.pid <> pg_backend_pid() AND c.relkind IN ('r', 'p', 'v', 'm')
+      AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+      AND n.nspname NOT IN ('information_schema', 'pg_catalog', 'pg_toast')
+    GROUP BY 1
+    ORDER BY 1
+  ")
+  if (any(used$is_changed)) used <- used[used$is_changed, ]
+  sprintf(
+    paste("Another program is using %s in a transaction that is still open, for example in DBeaver.",
+          "This call goes on when that one has ended; Esc stops it."),
+    if (nrow(used) > 0) paste(utils::head(used$name, 5), collapse = ", ") else "something in the local database"
+  )
+}
+
+#' The pause between two tries to go on with the sync
+#'
+#' @return `NULL`, invisibly.
+#' @noRd
+pause_for_sync <- function() {
+  # ---- start ---- #
+  Sys.sleep(1)
+}
+
+#' Free the lock of the sync
+#'
+#' @param con Local DBI connection, not a pool.
+#' @return `invisible(NULL)`; called for its effect. Does nothing when the connection does not have the lock.
+#' @noRd
+free_sync_lock <- function(con) {
+  # ---- start ---- #
+  DBI::dbGetQuery(con, sprintf(paste(
+    "SELECT pg_advisory_unlock(%1$d) FROM pg_catalog.pg_locks",
+    "WHERE locktype = 'advisory' AND classid = 0 AND objid = %1$d AND objsubid = 1 AND pid = pg_backend_pid()"
+  ), local_sync_lock))
+  invisible(NULL)
+}
+
+#' End a sync: free its lock and give its connection back to the pool
+#'
+#' @param con The connection that ran the sync.
+#' @param con_to_return The pool that it comes from; the connection itself when `postgres_connect()` got no pool.
+#' @param timeout_before The `lock_timeout` that the connection had before; `NULL` when the sync has not set it.
+#' @return `invisible(NULL)`; called for its effect. A second call for the same sync does nothing.
+#' @noRd
+end_local_sync <- function(con, con_to_return, timeout_before) {
+  # ---- start ---- #
+  # try(): a broken connection has no lock any more, and the user has to see the first error, not this one
+  try(free_sync_lock(con), silent = TRUE)
+  if (!is.null(timeout_before)) try(set_lock_timeout(con, timeout_before), silent = TRUE)
+  if (inherits(con_to_return, "Pool")) try(pool::poolReturn(con), silent = TRUE)
+  invisible(NULL)
+}
+
+# The version of the way the sync copies a table. Raise it when a change makes the copies that already
+# exist locally wrong: each of them is then downloaded once more. 0 stands for the copies made before
+# 0.0.0.9209, which can miss rows and have other column types than production, and for unfinished ones.
+local_copy_version <- 1L
+
+#' Create the records of the copies, with every table that is there as an older copy
+#'
+#' The records are in the local database, in `billomatics_sync.table_copies`. Versions before 0.0.0.9209 kept
+#' none, so the tables they copied are known only by being there at the first sync of a newer version. A
+#' table that comes later without a record was built by something else.
+#'
+#' @param con Local DBI connection.
+#' @return `invisible(NULL)`; called for its effect. Does nothing when the records exist.
+#' @noRd
+create_local_copy_records <- function(con) {
+  # ---- start ---- #
+  if (has_local_copy_records(con)) return(invisible(NULL))
+  execute_when_free(con, "CREATE SCHEMA IF NOT EXISTS billomatics_sync")
+  # A DO block is one statement: the records never exist without the older copies
+  execute_when_free(con, "DO $billomatics$ BEGIN
+    CREATE TABLE billomatics_sync.table_copies (table_name text PRIMARY KEY, table_id oid NOT NULL,
+      copy_version integer NOT NULL, copied_at timestamptz NOT NULL);
+    INSERT INTO billomatics_sync.table_copies (table_name, table_id, copy_version, copied_at)
+    SELECT n.nspname || '.' || c.relname, c.oid, 0, now()
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('information_schema', 'pg_catalog', 'billomatics_sync');
+  END $billomatics$")
+  invisible(NULL)
+}
+
+#' Record that a local table was copied by this version of the sync
+#'
+#' PostgreSQL's id of the table tells a copy from a table that something else has created under the same name
+#' since.
+#'
+#' @param con Local DBI connection.
+#' @param table Fully qualified table name, `"schema.table"`.
+#' @param version `0L` as long as the copy is not complete. The table can then be missing; its id is 0.
+#' @return `invisible(NULL)`; called for its effect.
+#' @noRd
+record_local_copy <- function(con, table, version = local_copy_version) {
+  # ---- start ---- #
+  when_free(con, function() {
+    create_local_copy_records(con)
+    DBI::dbExecute(con, sprintf(
+      paste(
+        "INSERT INTO billomatics_sync.table_copies (table_name, table_id, copy_version, copied_at)",
+        "VALUES (%s, COALESCE(to_regclass(%s)::oid, 0), %d, now()) ON CONFLICT (table_name) DO UPDATE",
+        "SET table_id = EXCLUDED.table_id, copy_version = EXCLUDED.copy_version, copied_at = EXCLUDED.copied_at"
+      ),
+      DBI::dbQuoteString(con, table), DBI::dbQuoteString(con, quote_pg_table(table)), version
+    ))
+  })
+  invisible(NULL)
+}
+
+#' Whether the local database has the table with the records of the copies
+#'
+#' @param con Local DBI connection.
+#' @return `TRUE` or `FALSE`.
+#' @noRd
+has_local_copy_records <- function(con) {
+  # ---- start ---- #
+  DBI::dbExistsTable(con, DBI::Id(schema = "billomatics_sync", table = "table_copies"))
+}
+
+#' How the local tables came about
+#'
+#' @param con Local DBI connection.
+#' @param tables Fully qualified table names, `"schema.table"`.
+#' @return A named character vector with those of `tables` that exist locally as a table, not as a view:
+#'   `"copied"` by the current `local_copy_version`; `"old"` when an older version copied it, or when its writing
+#'   was interrupted; `"other"` when something else created it, such as a script or an older version of the sync
+#'   that runs beside this one.
+#' @noRd
+local_copy_states <- function(con, tables) {
+  # ---- start ---- #
+  existing <- DBI::dbGetQuery(con, "
+    SELECT n.nspname || '.' || c.relname AS name, c.oid::text AS id
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('information_schema', 'pg_catalog')
+  ")
+  tables <- intersect(tables, existing$name)
+  recorded <- when_free(con, function() {
+    if (has_local_copy_records(con)) DBI::dbGetQuery(con, sprintf(paste(
+      "SELECT table_name AS name, table_id::text AS id, copy_version >= %d AS current",
+      "FROM billomatics_sync.table_copies"
+    ), local_copy_version))
+  })
+  # Before the first sync, every table is an older copy
+  if (is.null(recorded)) return(stats::setNames(rep("old", length(tables)), tables))
+  record <- recorded[match(tables, recorded$name), ]
+  same_table <- record$id == existing$id[match(tables, existing$name)]
+  states <- rep("other", length(tables))
+  # Id 0: the call was interrupted while it created the table
+  states[which(!record$current & (same_table | record$id == "0"))] <- "old"
+  states[which(record$current & same_table)] <- "copied"
+  stats::setNames(states, tables)
+}
+
+#' The local tables that an older version of the sync copied, or that are not complete
+#'
+#' @param con Local DBI connection.
+#' @param tables Fully qualified table names, `"schema.table"`.
+#' @return Those of `tables` whose state in `local_copy_states()` is `"old"`.
+#' @noRd
+local_copies_to_renew <- function(con, tables) {
+  # ---- start ---- #
+  states <- local_copy_states(con, tables)
+  names(states)[states == "old"]
+}
+
+#' Name the kept tables that something else than the sync created
+#'
+#' @param tables Those with the state `"other"` in `local_copy_states()` that are kept; can be empty.
+#' @return `invisible(NULL)`; called for its message.
+#' @noRd
+report_other_tables <- function(tables) {
+  # ---- start ---- #
+  if (length(tables) > 0) {
+    message(sprintf(paste(
+      "\u2139\ufe0f A script or an older version of Billomatics has created these local tables; they are kept: %s.",
+      "To replace them with production's, list them in needed_tables with update_local_tables = TRUE."
+    ), paste(tables, collapse = ", ")))
+  }
+  invisible(NULL)
 }
 
 #' Ermittelt Tabellen, die aus der Produktion gezogen werden müssen
@@ -2240,6 +2987,10 @@ apply_column_types <- function(df, type_info) {
 #' Bei `update_local_tables = TRUE` werden intelligente Prüfungen durchgeführt (falls SSH-Verbindung verfügbar):
 #' - Tabellen ohne `updated_at` Spalte werden übersprungen
 #' - Tabellen werden nur aktualisiert wenn max(updated_at) oder Zeilenanzahl unterschiedlich
+#'
+#' In both modes, a local table that an older version of the sync copied is pulled once more, also when only a
+#' view in `tables` reads it. One that something else has created, such as a script, is pulled with
+#' `update_local_tables = TRUE`, and otherwise named in a message (`local_copy_states()`).
 #'
 #' @param tables Ein Character-Vektor mit vollqualifizierten Tabellennamen im Format `"schema.tabelle"`.
 #' @param con Ein PostgreSQL-Verbindungsobjekt zur lokalen Datenbank.
@@ -2254,6 +3005,21 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
                                         ssh_session = NULL,
                                         verbose = FALSE) {
 
+  # A view fails when some of the tables it reads have production's column types and others still the old ones
+  under_views <- if (length(tables) > 0) DBI::dbGetQuery(con, tables_under_query(tables))$table_name
+  states <- local_copy_states(con, union(tables, under_views))
+  copies_to_renew <- names(states)[states == "old"]
+  if (length(copies_to_renew) > 0) {
+    message(sprintf(paste(
+      "\U0001f504 %d local table(s) were copied by an older version of Billomatics, or not completely,",
+      "and are downloaded once more: %s"
+    ), length(copies_to_renew), paste(copies_to_renew, collapse = ", ")))
+  }
+  # A script can have built the table on purpose, so only the update mode replaces it
+  other <- names(states)[states == "other"]
+  if (update_local_tables) copies_to_renew <- c(copies_to_renew, intersect(other, tables))
+  report_other_tables(setdiff(other, copies_to_renew))
+
   # Bei update_local_tables = FALSE: Nur fehlende Tabellen laden
   if (!update_local_tables) {
     # Tabellen in der lokalen DB abfragen
@@ -2266,8 +3032,7 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
       "
     )$full_table_name
 
-    missing_tables <- tables[!tables %in% existing_tables]
-    return(missing_tables)
+    return(union(tables[!tables %in% existing_tables | tables %in% copies_to_renew], copies_to_renew))
   }
 
   # Bei update_local_tables = TRUE mit SSH-Verbindung: Intelligente Prüfung
@@ -2276,15 +3041,17 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
 
     # Batched check für alle Tabellen (5*N SSH-Queries → 2-3 SSH-Queries)
     needs_update_list <- check_tables_needs_update_batched(
-      tables = tables,
+      tables = setdiff(tables, copies_to_renew),
       local_con = con,
       ssh_session = ssh_session,
       verbose = FALSE
     )
 
     # Ausgabe und Filterung
-    for (table in tables) {
-      if (needs_update_list[[table]]) {
+    for (table in union(tables, copies_to_renew)) {
+      if (table %in% copies_to_renew) {
+        tables_to_update <- c(tables_to_update, table)
+      } else if (needs_update_list[[table]]) {
         tables_to_update <- c(tables_to_update, table)
         message("\u2713 ", table, " wird aktualisiert (\u00c4nderungen erkannt)")
       } else {
@@ -2300,7 +3067,7 @@ postgres_get_tables_to_pull <- function(tables, con, update_local_tables,
     message("\u26a0 Keine SSH-Verbindung f\u00fcr intelligente Update-Pr\u00fcfung verf\u00fcgbar, ",
             "alle Tabellen werden aktualisiert")
   }
-  return(tables)
+  return(union(tables, copies_to_renew))
 }
 
 #' postgres_connect_intern_function
@@ -2506,7 +3273,7 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
 
       # A failed batch gives its error, which the branches below act on
       result <- tryCatch({
-        ssh::ssh_exec_internal(ssh_session, combined_query)
+        run_remote(ssh_session, combined_query)
       }, error = function(e) e)
 
       if (!inherits(result, "error")) {
@@ -2522,7 +3289,7 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
             single_query
           ))
           single_result <- tryCatch({
-            ssh::ssh_exec_internal(ssh_session, single_cmd)
+            run_remote(ssh_session, single_cmd)
           }, error = function(e) {
             # Tabelle aus Query extrahieren für bessere Warnung
             tbl_match <- regmatches(single_query, regexpr("FROM [^ ]+", single_query))
@@ -2641,7 +3408,9 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
 
     # Hat updated_at Spalte?
     local_has_updated_at <- tryCatch({
-      local_cols <- DBI::dbListFields(local_con, DBI::Id(schema = schema, table = table_name))
+      local_cols <- when_free(local_con, function() {
+        DBI::dbListFields(local_con, DBI::Id(schema = schema, table = table_name))
+      })
       "updated_at" %in% local_cols
     }, error = function(e) {
       warning(sprintf("%s: its local columns could not be read, it is downloaded again: %s",
@@ -2660,11 +3429,11 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
 
     # Hole lokale Stats
     local_stats <- tryCatch({
-      DBI::dbGetQuery(
+      query_when_free(
         local_con,
         sprintf(
-          "SELECT COALESCE(MAX(updated_at), '1970-01-01'::timestamp) as max_updated, COUNT(*) as row_count FROM %s.%s",
-          schema, table_name
+          "SELECT COALESCE(MAX(updated_at), '1970-01-01'::timestamp) as max_updated, COUNT(*) as row_count FROM %s",
+          quote_pg_table(table)
         )
       )
     }, error = function(e) {
@@ -2768,7 +3537,8 @@ check_tables_needs_update_batched <- function(tables, local_con, ssh_session, ve
         "SELECT '%s' as full_table, COALESCE(MAX(updated_at), '1970-01-01'::timestamp)::text as max_updated, ",
         "COUNT(*)::text as row_count FROM %s"
       ),
-      table, table
+      # The query goes to the shell in double quotes
+      table, gsub("\"", "\\\"", quote_pg_table(table), fixed = TRUE)
     )
   })
 

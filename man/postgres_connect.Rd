@@ -39,7 +39,10 @@ Required fields: \code{password}, \code{user}, \code{dbname}, \code{host}, \code
 \item{update_local_tables}{Logical. If \code{TRUE}, tables are intelligently updated: only tables with an \code{updated_at}
 column
 are checked, and updates occur only when max(updated_at) on server > local or row count differs.
-If \code{FALSE} (default), only missing local tables will be downloaded.}
+If \code{FALSE} (default), only missing local tables will be downloaded.
+In both cases a local table that a version before 0.0.0.9209 copied is downloaded once more, also one
+that only a view in \code{needed_tables} reads: those copies can miss rows and have other column types than
+production.}
 
 \item{ssh_key_path}{Path to the SSH key used to access the production database.}
 
@@ -51,8 +54,8 @@ connection.}
 \item{local_password_is_product}{Logical. No longer used: since 0.0.0.9179 the table sync needs no decrypt
 key. Kept so existing calls keep working.}
 
-\item{chunk_size}{Integer. Number of rows to process at once when downloading large tables. Default is \code{10000}.
-Smaller values use less memory but may be slower. Increase for faster transfers if memory allows.}
+\item{chunk_size}{Integer. Number of rows to write into the local table at a time. Default is \code{10000}.
+Smaller values use less memory but may be slower. The download itself goes into a temporary file.}
 
 \item{verbose}{Logical. If \code{TRUE}, shows detailed output including function loading, foreign keys, ID ranges, etc.
 If \code{FALSE} (default), only shows table name and progress bar.}
@@ -89,6 +92,16 @@ updating:
 \item Tables are only updated if max(updated_at) differs or row count has changed
 }
 \item Missing or outdated tables will be automatically synchronized from the production environment.
+\item Replacing a table drops the local views that read it; they are created again at the end. A view whose local
+definition no longer fits gets production's one. The definition of a view that cannot be created again is
+kept in the local table \code{billomatics_sync.dropped_views}, and the next call tries it once more. While
+tables are downloaded, all local definitions are kept there, so closing R in the meantime loses no view.
+\item A local table that something else has created, such as a script or an older version of this package, is
+replaced if it is in \code{needed_tables} and \code{update_local_tables = TRUE}. Otherwise it is kept, with a message.
+\item Only one R session at a time syncs into a local database. While another one does, a call waits, unless all
+its tables are there and \code{update_local_tables = FALSE}.
+\item A call also waits, with a message, while another program has a transaction open that uses what the sync has to
+read or change, for example DBeaver in manual commit mode.
 }
 }
 \examples{
@@ -99,10 +112,10 @@ updating:
     update_local_tables = FALSE
   )
 
-  # For very large tables, reduce chunk size to use less memory
+  # For tables with very long texts, reduce chunk size to use less memory
   con <- postgres_connect(
     needed_tables = c("raw.large_table"),
-    chunk_size = 10000  # Process 10k rows at a time
+    chunk_size = 1000  # Write 1,000 rows at a time
   )
 
   # Enable verbose output for detailed progress information
