@@ -21,7 +21,7 @@ fake_upsert <- function(table_columns, array_cols = character(), table_rows = 0,
     udt_name = ifelse(table_columns %in% array_cols, "_text", "text")
   )
   upsert <- postgres_upsert_data
-  mockery::stub(upsert, "upsert_in_transaction", function(con, write) {
+  mockery::stub(upsert, "run_in_transaction", function(con, write) {
     recorded$transactions <- recorded$transactions + 1
     recorded$in_transaction <- TRUE
     on.exit(recorded$in_transaction <- FALSE)
@@ -184,14 +184,17 @@ test_that("max_delete_share without delete_missing stops before any write", {
   expect_length(db$recorded$sql, 0)
 })
 
-test_that("upsert_in_transaction runs a write on any other connection through dbWithTransaction", {
-  in_transaction <- upsert_in_transaction
-  mockery::stub(in_transaction, "DBI::dbWithTransaction", function(conn, code) list(conn = conn, result = code))
+test_that("run_in_transaction runs a write on any other connection through dbWithTransaction", {
+  in_transaction <- run_in_transaction
+  seen <- new.env()
+  mockery::stub(in_transaction, "DBI::dbWithTransaction", function(conn, code) {
+    seen$conn <- conn
+    code
+  })
 
-  out <- in_transaction(DBI::ANSI(), function(conn) "written")
-
-  expect_s4_class(out$conn, "AnsiConnection")
-  expect_equal(out$result, "written")
+  expect_equal(in_transaction(DBI::ANSI(), function(conn) "written"), "written")
+  expect_s4_class(seen$conn, "AnsiConnection")
+  expect_null(in_transaction(DBI::ANSI(), function(conn) NULL))
 })
 
 test_that("postgres_upsert_data quotes column names, casts timestamps back and returns only its own rows", {

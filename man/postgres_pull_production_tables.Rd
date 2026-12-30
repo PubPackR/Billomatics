@@ -46,8 +46,9 @@ If \code{FALSE} (default), it counts as a failed download.}
 A list with \code{passphrase}, that of the SSH key, so the next call can reuse it. For a view also
 \code{view_sql}, the statement that creates it, and \code{view_tables}, the production tables it reads. The remote psql calls
 connect through application-user's pg service; no production credential is fetched (see \code{remote_psql()}).
-Stops with an error of class \code{billomatics_table_download_failed}, which carries \code{table} and \code{passphrase},
-when the table cannot be downloaded.
+Stops with an error of class \code{billomatics_table_failed}, which carries \code{table} and \code{passphrase}, when only
+this table cannot be downloaded or written; the cause is then in a message. When the SSH connection cannot be
+opened, the error has no class.
 }
 \description{
 This internal utility function connects to the production environment via SSH, retrieves the specified table

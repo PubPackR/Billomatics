@@ -366,7 +366,7 @@ postgres_upsert_data <- function(con, schema, table, data,
 
     returned_rows
   }
-  returned_rows <- upsert_in_transaction(con, write)
+  returned_rows <- run_in_transaction(con, write)
 
   # The rows of this call, from the INSERT's RETURNING
   if (!is.null(returning_cols)) {
@@ -377,24 +377,21 @@ postgres_upsert_data <- function(con, schema, table, data,
   return(invisible(NULL))
 }
 
-#' Run the writes of an upsert in one transaction (internal)
+#' Run several writes in one transaction (internal)
 #'
 #' A pool lends one connection for the whole transaction. An RPostgres connection with a transaction
 #' already open gets a savepoint instead: RPostgres refuses a nested BEGIN, the caller's transaction
 #' stays the one that commits, and an error takes back only this write. Any other connection gets a
-#' transaction of its own.
+#' transaction of its own. Esc takes the writes back too, and goes on as an interrupt.
 #'
 #' @param con A pool or a DBI connection.
 #' @param write A function of one connection that does all the writes on it.
 #' @return What `write` returns.
 #' @noRd
-upsert_in_transaction <- function(con, write) {
+run_in_transaction <- function(con, write) {
   # ---- start ---- #
-  if (inherits(con, "Pool")) {
-    return(pool::poolWithTransaction(con, write))
-  }
   if (inherits(con, "PqConnection") && RPostgres::postgresIsTransacting(con)) {
-    savepoint <- "billomatics_upsert"
+    savepoint <- "billomatics_write"
     DBI::dbBegin(con, name = savepoint)
     released <- FALSE
     on.exit(if (!released) DBI::dbRollback(con, name = savepoint), add = TRUE)
@@ -403,7 +400,14 @@ upsert_in_transaction <- function(con, write) {
     released <- TRUE
     return(result)
   }
-  DBI::dbWithTransaction(con, write(con))
+  # A list, so that a NULL from `write` is not taken for an Esc: DBI and pool then roll back too, but go on with NULL
+  result <- if (inherits(con, "Pool")) {
+    pool::poolWithTransaction(con, function(con) list(write(con)))
+  } else {
+    DBI::dbWithTransaction(con, list(write(con)))
+  }
+  if (is.null(result)) rlang::interrupt()
+  result[[1]]
 }
 
 #' Format one element of a list column as a PostgreSQL array literal

@@ -35,21 +35,21 @@ test_that("a pulled table has the same rows, values and column types as on produ
       payload jsonb, raw_payload json, tags text[], numbers integer[], day date, at_time time, at_timetz timetz,
       valid_to timestamp, seen_at timestamptz, took interval, bytes bytea, address inet,
       doubled integer GENERATED ALWAYS AS (whole * 2) STORED, note text,
-      labels text[] DEFAULT '{{}}'::text[])
+      ids bigint[], who name, labels text[] DEFAULT '{{}}'::text[])
   "))
   DBI::dbExecute(db$con, glue::glue("
     INSERT INTO {s}.all_types (small, whole, amount, exact, r, d, flag, code, fixed, ref, payload, raw_payload, tags,
-      numbers, day, at_time, at_timetz, valid_to, seen_at, took, bytes, address, note) VALUES
+      numbers, day, at_time, at_timetz, valid_to, seen_at, took, bytes, address, note, ids, who) VALUES
     (3, 7, 1234567.10, 12345678901234567.89, 1.1, 0.1, true, '00123', 'ab', '6f0c7bde-2c5e-4c86-9c7e-0c3b1d3f2a11',
      '{{\"a\": [1, 2]}}', '{{\"b\":  1}}', '{{a,\"b,c\",NULL,\"\"}}', '{{1,2}}', '2026-12-29', '08:00:00.5',
      '08:00:00+02', '2026-12-31 23:59:59.999999', '2026-07-01 08:00:00.123456+02', '1 mon 2 days 03:04:05.6',
-     '\\x00ff0a', '10.0.0.0/8', E'l1\\nl2\\r\\n\\ttab \\\\ \"quoted\"'),
+     '\\x00ff0a', '10.0.0.0/8', E'l1\\nl2\\r\\n\\ttab \\\\ \"quoted\"', '{{9223372036854775807,NULL}}', 'olap2'),
     (-1, 0, 0.10, 'NaN', 'NaN', '-Infinity', false, '', '', NULL, 'null', '\"\\\\u00fc\"', '{{}}', NULL, 'infinity',
-     NULL, NULL, 'infinity', '-infinity', '-1 day', '', NULL, ' '),
+     NULL, NULL, 'infinity', '-infinity', '-1 day', '', NULL, ' ', '{{}}', ''),
     (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-     NULL, NULL, NULL, NULL),
+     NULL, NULL, NULL, NULL, NULL, NULL),
     (1, 1, 1, 1, 1, 1, true, 'NULL', 'NA', NULL, '1', '1', '{{NULL}}', '{{}}', '2024-02-29', '24:00', '00:00Z',
-     '2026-03-29 02:30:00', '2026-03-29 02:30:00+00', '0', '\\x5c4e', '::1', E'\\\\N')
+     '2026-03-29 02:30:00', '2026-03-29 02:30:00+00', '0', '\\x5c4e', '::1', E'\\\\N', '{{{{1,2}},{{3,4}}}}', 'NULL')
   "))
   before <- table_content(db, "all_types")
   types <- column_types(db, "all_types")
@@ -150,7 +150,7 @@ test_that("the downloaded file is deleted after a success and after each kind of
       if (grepl("COPY (SELECT \"id\"", psql_args, fixed = TRUE)) "echo half; echo 'ERROR: no connection' >&2; exit 2"
       else paste("psql \"service=studyflix\"", psql_args)
     })
-    expect_error(pull(db, "people"), class = "billomatics_table_download_failed")
+    expect_error(pull(db, "people"), class = "billomatics_table_failed")
   })
   expect_identical(copy_files(), character())
   expect_identical(table_content(db, "people"), before)
@@ -158,9 +158,10 @@ test_that("the downloaded file is deleted after a success and after each kind of
   # Writing fails
   local({
     local_mocked_bindings(dbAppendTable = function(...) stop("disk full"), .package = "DBI")
-    expect_error(pull(db, "people"), "people could not be written.*disk full")
+    expect_error(pull(db, "people"), class = "billomatics_table_failed")
   })
   expect_identical(copy_files(), character())
+  expect_identical(table_content(db, "people"), before)
 })
 
 test_that("a pulled table keeps its NULLs, empty strings, column names and serial sequence", {
@@ -318,40 +319,6 @@ test_that("the first sync takes the tables that are there for older copies, and 
   expect_identical(unname(states()), c("old", "other"))
 })
 
-test_that("a table whose writing was interrupted is downloaded again by the next call", {
-  db <- local_test_schema()
-  local_remote_psql()
-  leads <- paste0(db$schema, ".leads")
-  # The test server is also the production side, so an interrupted pull leaves no rows there either
-  build <- function() {
-    DBI::dbExecute(db$con, glue::glue("DROP TABLE IF EXISTS {leads}"))
-    DBI::dbExecute(db$con, glue::glue("CREATE TABLE {leads} AS SELECT g AS id FROM generate_series(1, 5) g"))
-  }
-
-  build()
-  local({
-    local_mocked_bindings(dbAppendTable = function(...) stop("interrupted"), .package = "DBI")
-    expect_error(pull(db, "leads"), "interrupted")
-  })
-  expect_identical(tables_to_pull(db, "leads", update_local_tables = FALSE), leads)
-
-  # A table that a script has built since is no unfinished copy
-  build()
-  expect_identical(tables_to_pull(db, "leads", update_local_tables = FALSE), character())
-
-  # Interrupted right after the empty table was created
-  local({
-    execute <- DBI::dbExecute
-    local_mocked_bindings(dbExecute = function(conn, statement, ...) {
-      result <- execute(conn, statement, ...)
-      if (grepl("^CREATE TABLE", statement)) stop("interrupted")
-      result
-    }, .package = "DBI")
-    expect_error(pull(db, "leads"), "interrupted")
-  })
-  expect_identical(tables_to_pull(db, "leads", update_local_tables = FALSE), leads)
-})
-
 test_that("a local view is not downloaded again", {
   db <- local_test_schema()
   DBI::dbExecute(db$con, glue::glue("CREATE VIEW {db$schema}.v AS SELECT 1 AS n"))
@@ -371,13 +338,13 @@ test_that("a table that is only local is kept when asked for, and is a failed do
     answers(paste0(table, "_unknown"), ssh_session)
   })
 
-  expect_error(pull(db, "not_deployed"), class = "billomatics_table_download_failed")
+  expect_error(pull(db, "not_deployed"), class = "billomatics_table_failed")
   expect_identical(tables_to_pull(db, "not_deployed", update_local_tables = FALSE), paste0(db$schema, ".not_deployed"))
   pull(db, "not_deployed", keep_local_only = TRUE)
 
   expect_identical(table_content(db, "not_deployed"), before)
   expect_identical(tables_to_pull(db, "not_deployed", update_local_tables = FALSE), character())
-  expect_error(pull(db, "nowhere", keep_local_only = TRUE), class = "billomatics_table_download_failed")
+  expect_error(pull(db, "nowhere", keep_local_only = TRUE), class = "billomatics_table_failed")
 })
 
 # A file as download_table_via_ssh() writes it
@@ -419,6 +386,33 @@ test_that("a serial column's sequence starts at 1 in an empty table", {
   write_serial_table(db, data.frame(nr = integer(), label = character()))
 
   expect_identical(next_value(db), 1)
+})
+
+test_that("a constraint that does not fit is left out with a message, and the rest is there", {
+  db <- local_test_schema()
+  table <- paste0(db$schema, ".t")
+  data <- data.frame(id = 1:3, code = c("a", "a", "b"))
+  metadata <- list(
+    data_types = data.frame(column_name = names(data), data_type = c("integer", "text")),
+    identity_keys = data.frame(column_name = "id"),
+    unique_constraints = data.frame(constraint_name = "uq_code", column_name = "code"),
+    indexes = data.frame(indexdef = sprintf("CREATE INDEX idx_code ON %s USING btree (code)", table)),
+    triggers = data.frame(trigger_name = "trg", trigger_definition = sprintf(
+      "CREATE TRIGGER trg BEFORE UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION %s.missing()", table, db$schema
+    ))
+  )
+
+  messages <- testthat::capture_messages(
+    write_table_with_metadata(db$con, db$schema, "t", local_table_file(data), names(data), metadata, character())
+  )
+
+  expect_length(messages, 2)
+  expect_match(messages[1], "t: the unique constraint uq_code could not be added: .*uq_code")
+  expect_match(messages[2], "t: the trigger trg could not be added: .*missing")
+  indexes <- DBI::dbGetQuery(db$con, sprintf("SELECT indexname FROM pg_indexes WHERE schemaname = '%s' ORDER BY 1",
+                                             db$schema))$indexname
+  expect_identical(indexes, c("idx_code", "t_pkey"))
+  expect_identical(DBI::dbGetQuery(db$con, sprintf("INSERT INTO %s (code) VALUES ('c') RETURNING id", table))$id, 4L)
 })
 
 test_that("a function whose code has a plus sign is created", {

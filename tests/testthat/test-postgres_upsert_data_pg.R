@@ -144,6 +144,33 @@ test_that("through a pool a failing delete_missing rolls the inserted rows back"
   expect_equal(upsert_temp_tables(db$con), temp_before)
 })
 
+test_that("Esc during an upsert takes its rows back and stops the script", {
+  db <- local_test_schema()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.t (k text UNIQUE, v int)"))
+  pool <- local_test_pool()
+  count_rows <- function() DBI::dbGetQuery(db$con, glue::glue("SELECT count(*)::int AS n FROM {db$schema}.t"))$n
+  stopped <- function(con) {
+    write <- function(con) {
+      DBI::dbExecute(con, glue::glue("INSERT INTO {db$schema}.t VALUES ('new', 1)"))
+      rlang::interrupt()
+    }
+    tryCatch({
+      run_in_transaction(con, write)
+      FALSE
+    }, interrupt = function(e) TRUE)
+  }
+
+  expect_true(stopped(db$con))
+  expect_true(stopped(pool))
+  expect_identical(count_rows(), 0L)
+  # Only the upsert's own part of the caller's transaction is taken back
+  DBI::dbBegin(db$con)
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.t VALUES ('caller', 1)"))
+  expect_true(stopped(db$con))
+  DBI::dbCommit(db$con)
+  expect_identical(count_rows(), 1L)
+})
+
 test_that("inside the caller's transaction a failing upsert rolls back to its savepoint only", {
   db <- local_test_schema()
   local_fk_blocked_table(db)

@@ -263,10 +263,10 @@ test_that("a needed view stays usable when an older table under it cannot be dow
 
   messages <- sync_both(sides$local, "v")
 
-  expect_match(messages, "calls could not be downloaded: ERROR:  permission denied", all = FALSE)
+  expect_match(messages, "calls could not be synced: the download failed: ERROR:  permission denied", all = FALSE)
   expect_match(messages, "calls could not be renewed; its older local copy is kept", all = FALSE)
   expect_identical(rows_of(sides$local, "v")$id, 1L)
-  expect_error(sync_both(sides$local, "v", "calls"), "1 table\\(s\\) could not be downloaded: .*calls")
+  expect_error(sync_both(sides$local, "v", "calls"), "1 table\\(s\\) could not be synced: .*calls")
 })
 
 test_that("a local definition is kept when Esc comes after production's was fetched", {
@@ -478,8 +478,8 @@ test_that("an old view does not take the place of a production table that replac
   })
   expect_identical(local_views(sides$local), character())
   local({
-    local_mocked_bindings(download_table_via_ssh = function(...) FALSE)
-    expect_error(connect(FALSE, "x"), "1 table\\(s\\) could not be downloaded: .*x")
+    local_mocked_bindings(download_table_via_ssh = function(...) stop("no answer"))
+    expect_error(connect(FALSE, "x"), "1 table\\(s\\) could not be synced: .*x")
   })
   expect_identical(local_views(sides$local), character())
 
@@ -588,8 +588,8 @@ test_that("the lock is free after a call, after an error and after Esc, also wit
   for (con in list(sides$local$con, pool)) {
     mark_older_copies(sides$local, "leads")
     local({
-      local_mocked_bindings(download_table_via_ssh = function(...) FALSE)
-      expect_error(connect(con, "leads"), "could not be downloaded")
+      local_mocked_bindings(download_table_via_ssh = function(...) stop("no answer"))
+      expect_error(connect(con, "leads"), "could not be synced")
     })
     expect_true(is_free())
     local({
@@ -609,12 +609,12 @@ test_that("a pool that the call has made itself is closed without a warning afte
   pool <- pool::dbPool(RPostgres::Postgres(), host = "localhost", user = "postgres", dbname = "postgres",
                        port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")))
   local_mocked_bindings(connect_with_retry = function(...) list(connection = pool, local_pw = "password"),
-                        download_table_via_ssh = function(...) FALSE)
+                        download_table_via_ssh = function(...) stop("no answer"))
 
   expect_no_warning(expect_error(
     quietly(postgres_connect(local_dbname = "postgres", local_pw = "password", force_interactive = TRUE,
                              needed_tables = paste0(sides$local$schema, ".leads"))),
-    "could not be downloaded"
+    "could not be synced"
   ))
 
   expect_false(pool$valid)
@@ -923,21 +923,30 @@ test_that("a table of its own that another program is changing does not hold up 
   expect_identical(ref_type(sides$local, "leads"), "uuid")
 })
 
-test_that("the rows of a table are written once when another program holds up the writing", {
+# Another program does something right after a table was replaced, before the views on it come back
+after_replacing <- function(action, env = parent.frame()) {
+  write <- write_table_with_metadata
+  local_mocked_bindings(write_table_with_metadata = function(...) {
+    write(...)
+    action()
+  }, .env = env)
+}
+
+test_that("the rows of a table are written once when another program holds up the sync", {
   sides <- local_older_copies()
   other <- local_open_change(sides$local, "SELECT 1")
   append <- append_table_file
   local_mocked_bindings(
-    append_table_file = function(con, schema, table_name, ...) {
+    append_table_file = function(...) {
       run_sql(other, sides$local, "LOCK TABLE {s}.leads IN SHARE MODE")
-      append(con, schema, table_name, ...)
+      append(...)
     },
     pause_for_sync = function() DBI::dbCommit(other)
   )
 
   messages <- sync_both(sides$local, "leads")
 
-  expect_match(messages, "Another program is using \\S+\\.leads", all = FALSE)
+  expect_match(messages, "leads cannot be replaced yet", all = FALSE)
   expect_identical(rows_of(sides$local, "leads")$id, 1L)
   expect_identical(local_copy_states(sides$local$con, paste0(sides$local$schema, ".leads"))[[1]], "copied")
 })
@@ -1067,7 +1076,6 @@ test_that("missing views are named also when a second Esc ends the clean-up", {
           "CREATE VIEW {s}.untouched AS SELECT id FROM {s}.calls")
   other <- local_open_change(sides$local, "SELECT 1")
   third <- local_other_session()
-  append <- append_table_file
   waits <- new.env()
   waits$n <- 0
   local({
@@ -1075,11 +1083,10 @@ test_that("missing views are named also when a second Esc ends the clean-up", {
     before_download("leads", function() {
       run_sql(third, sides$local, "CREATE OR REPLACE VIEW {s}.changed AS SELECT id, 2 AS version FROM {s}.leads")
     })
+    after_replacing(function() {
+      run_sql(other, sides$local, "LOCK TABLE billomatics_sync.dropped_views IN ACCESS EXCLUSIVE MODE")
+    })
     local_mocked_bindings(
-      append_table_file = function(...) {
-        run_sql(other, sides$local, "LOCK TABLE billomatics_sync.dropped_views IN ACCESS EXCLUSIVE MODE")
-        append(...)
-      },
       # Esc in the sync and in its clean-up; the report then waits for nothing
       pause_for_sync = function() {
         waits$n <- waits$n + 1
@@ -1108,14 +1115,12 @@ test_that("a view that another program has created anew keeps the user's own def
   run_sql(sides$local$con, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 1 AS own FROM {s}.leads")
   other <- local_open_change(sides$local, "SELECT 1")
   third <- local_other_session()
-  append <- append_table_file
   waits <- new.env()
   waits$n <- 0
+  after_replacing(function() {
+    run_sql(other, sides$local, "LOCK TABLE billomatics_sync.dropped_views IN ACCESS EXCLUSIVE MODE")
+  })
   local_mocked_bindings(
-    append_table_file = function(...) {
-      run_sql(other, sides$local, "LOCK TABLE billomatics_sync.dropped_views IN ACCESS EXCLUSIVE MODE")
-      append(...)
-    },
     pause_for_sync = function() {
       waits$n <- waits$n + 1
       if (waits$n == 1) run_sql(third, sides$local, "CREATE VIEW {s}.mine AS SELECT id, 2 AS own FROM {s}.calls")
@@ -1137,15 +1142,9 @@ test_that("a view waits for a table that another program has locked, and comes b
   run_sql(sides$local$con, sides$local,
           "CREATE VIEW {s}.mine AS SELECT l.id, 1 AS own FROM {s}.leads l JOIN {s}.calls c ON l.id = c.id")
   other <- local_open_change(sides$local, "SELECT 1")
-  append <- append_table_file
-  local_mocked_bindings(
-    # By then, the sync has dropped the view
-    append_table_file = function(...) {
-      run_sql(other, sides$local, "LOCK TABLE {s}.calls IN ACCESS EXCLUSIVE MODE")
-      append(...)
-    },
-    pause_for_sync = function() DBI::dbCommit(other)
-  )
+  # By then, the sync has dropped the view
+  after_replacing(function() run_sql(other, sides$local, "LOCK TABLE {s}.calls IN ACCESS EXCLUSIVE MODE"))
+  local_mocked_bindings(pause_for_sync = function() DBI::dbCommit(other))
 
   messages <- sync_both(sides$local, "leads")
 
@@ -1163,17 +1162,11 @@ test_that("a call does not wait again after Esc in the wait for a view, and the 
   waits <- new.env()
   waits$n <- 0
   local({
-    append <- append_table_file
-    local_mocked_bindings(
-      append_table_file = function(...) {
-        run_sql(other, sides$local, "LOCK TABLE {s}.calls IN ACCESS EXCLUSIVE MODE")
-        append(...)
-      },
-      pause_for_sync = function() {
-        waits$n <- waits$n + 1
-        rlang::interrupt()
-      }
-    )
+    after_replacing(function() run_sql(other, sides$local, "LOCK TABLE {s}.calls IN ACCESS EXCLUSIVE MODE"))
+    local_mocked_bindings(pause_for_sync = function() {
+      waits$n <- waits$n + 1
+      rlang::interrupt()
+    })
     messages <- sync_until_esc(sides$local, "leads")
     expect_match(messages, "mine could not be created: .*the next call tries it again", all = FALSE)
   })
@@ -1234,4 +1227,203 @@ test_that("a view that another program creates while the sync waits is not repla
   quietly(restore_and_report(db, views))
   expect_identical(rows_of(db, "mine")$version, 2L)
   expect_identical(dropped_definitions(db, "mine"), as.character(before))
+})
+
+# Calls postgres_connect() with more arguments; gives its messages. The last one says how the call has ended,
+# when that was not the normal way
+sync_with <- function(db, tables, ...) {
+  utils::capture.output(messages <- testthat::capture_messages(tryCatch(
+    postgres_connect(con = db$con, local_dbname = "postgres", force_interactive = TRUE,
+                     needed_tables = paste0(db$schema, ".", tables), ...),
+    error = function(e) message("Error: ", conditionMessage(e)),
+    interrupt = function(e) message("Esc")
+  )))
+  messages
+}
+
+# The second piece of rows that a call writes ends with an error or with Esc
+stop_halfway <- function(stop_now, env = parent.frame()) {
+  append <- DBI::dbAppendTable
+  written <- new.env()
+  written$pieces <- 0
+  local_mocked_bindings(dbAppendTable = function(...) {
+    written$pieces <- written$pieces + 1
+    if (written$pieces == 2) stop_now()
+    append(...)
+  }, .package = "DBI", .env = env)
+}
+
+has_new_table <- function(db) DBI::dbExistsTable(db$con, DBI::Id(schema = "billomatics_sync", table = "new_table"))
+
+test_that("a sync that stops while it writes a table keeps the old rows and views", {
+  sides <- local_older_copies()
+  db <- sides$local
+  run_sql(sides$production, db, "INSERT INTO {s}.leads (id) SELECT generate_series(2, 5)")
+  run_sql(db$con, db, "CREATE VIEW {s}.mine AS SELECT id, 1 AS own FROM {s}.leads")
+  before <- rows_of(db, "leads")
+  expect_unchanged <- function() {
+    expect_identical(rows_of(db, "leads"), before)
+    expect_identical(rows_of(db, "mine")$own, 1L)
+    expect_identical(dropped_definitions(db, "mine"), character())
+    expect_identical(local_copy_states(db$con, paste0(db$schema, ".leads"))[[1]], "old")
+    expect_false(has_new_table(db))
+  }
+
+  stops <- list(
+    list(run = function() stop("disk full"), last_message = "^Error: 1 table\\(s\\) could not be synced"),
+    list(run = function() rlang::interrupt(), last_message = "^Esc\n$")
+  )
+  for (stop_now in stops) {
+    # Not inside of expect_match(), which runs its argument twice
+    messages <- local({
+      stop_halfway(stop_now$run)
+      sync_with(db, "leads", chunk_size = 2)
+    })
+    expect_match(tail(messages, 1), stop_now$last_message)
+    expect_unchanged()
+    # The old table is gone by then, and the new one has its name
+    messages <- local({
+      local_mocked_bindings(record_local_copy = function(...) stop_now$run())
+      sync_with(db, "leads")
+    })
+    expect_match(tail(messages, 1), stop_now$last_message)
+    expect_unchanged()
+  }
+
+  sync_with(db, "leads", chunk_size = 2)
+  expect_identical(rows_of(db, "leads")$id, 1:5)
+  expect_identical(ref_type(db, "leads")[1], "uuid")
+  expect_identical(rows_of(db, "mine")$own, rep(1L, 5))
+})
+
+test_that("every table that fails is named at the end, and the others are synced", {
+  sides <- local_older_copies()
+  db <- sides$local
+  run_sql(sides$production, db, "CREATE TABLE {s}.last AS SELECT 1 AS id")
+  download <- download_table_via_ssh
+  local_mocked_bindings(
+    download_table_via_ssh = function(table, ...) {
+      if (endsWith(table, ".leads")) stop("no answer")
+      download(table, ...)
+    }
+  )
+  append <- DBI::dbAppendTable
+  local_mocked_bindings(dbAppendTable = function(conn, name, value, ...) {
+    if ("payload" %in% names(value)) stop("disk full")
+    append(conn, name, value, ...)
+  }, .package = "DBI")
+
+  messages <- sync_with(db, c("leads", "calls", "last"))
+
+  expect_match(messages, "calls could not be synced: .*disk full", all = FALSE)
+  expect_match(messages, "Error: 2 table\\(s\\) could not be synced: \\S+\\.leads, \\S+\\.calls\\.", all = FALSE)
+  expect_identical(rows_of(db, "last")$id, 1L)
+  expect_identical(ref_type(db, "calls"), "text")
+})
+
+test_that("another program can read the old table until the new one is complete", {
+  sides <- local_older_copies()
+  db <- sides$local
+  other <- local_other_session()
+  DBI::dbExecute(other, "SET lock_timeout = '1s'")
+  append <- append_table_file
+  seen <- new.env()
+  local_mocked_bindings(append_table_file = function(...) {
+    append(...)
+    seen$type <- ref_type(list(con = other, schema = db$schema), "leads")
+  })
+
+  sync_with(db, "leads")
+
+  expect_identical(seen$type, "text")
+  expect_identical(ref_type(db, "leads"), "uuid")
+})
+
+test_that("a new table that a closed R session has left is removed by the next call", {
+  sides <- local_older_copies()
+  db <- sides$local
+  sync_with(db, "leads")
+  DBI::dbExecute(db$con, "CREATE TABLE billomatics_sync.new_table AS SELECT 1 AS id")
+
+  expect_match(sync_with(db, "leads"), "Kein Download", all = FALSE)
+
+  expect_false(has_new_table(db))
+})
+
+test_that("a call ends at once when the connection to the local database is lost", {
+  sides <- local_older_copies()
+  db <- sides$local
+  first <- local_other_session()
+  id <- DBI::dbGetQuery(first, "SELECT pg_backend_pid() AS id")$id
+  before_download("leads", function() DBI::dbGetQuery(db$con, sprintf("SELECT pg_terminate_backend(%d)", id)))
+
+  messages <- suppressWarnings(sync_with(list(con = first, schema = db$schema), c("leads", "calls")))
+
+  expect_match(messages, "\\.leads\n$", all = FALSE)
+  expect_false(any(grepl("^\U0001f4e5 .*\\.calls", messages)))
+  expect_match(messages, "Error: The connection to the local database was lost", all = FALSE)
+})
+
+test_that("a view whose columns have changed on production gets the new columns", {
+  sides <- local_older_copies()
+  db <- sides$local
+  sync_with(db, "leads")
+  run_sql(sides$production, db, "CREATE VIEW {s}.v AS SELECT id AS lead_id FROM {s}.leads")
+  run_sql(db$con, db, "CREATE VIEW {s}.v AS SELECT id, ref FROM {s}.leads",
+          "CREATE VIEW {s}.number AS SELECT count(*)::int AS n FROM {s}.v", "CREATE VIEW {s}.refs AS SELECT ref FROM {s}.v")
+
+  messages <- sync_with(db, "v", update_local_tables = TRUE)
+
+  expect_identical(rows_of(db, "v"), data.frame(lead_id = 1L))
+  # The views on it come back, or are reported when they read a column that is gone
+  expect_identical(rows_of(db, "number")$n, 1L)
+  expect_match(messages, "refs could not be created", all = FALSE)
+  expect_length(dropped_definitions(db, "refs"), 1)
+  expect_identical(dropped_definitions(db, "number"), character())
+  expect_false(any(grepl("^Error", messages)))
+})
+
+test_that("a pool that the call has made itself is closed after an error and after Esc, and open otherwise", {
+  sides <- local_older_copies()
+  connect <- function(during_download) {
+    own <- pool::dbPool(RPostgres::Postgres(), host = "localhost", user = "postgres", dbname = "postgres",
+                        port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")))
+    local_mocked_bindings(connect_with_retry = function(...) list(connection = own, local_pw = "password"),
+                          connect_to_studyflix_ssh = function(...) {
+                            during_download()
+                            list("session", "passphrase")
+                          })
+    expect_no_warning(messages <- sync_with(list(con = NULL, schema = sides$local$schema), "leads",
+                                            local_pw = "password"))
+    list(pool = own, messages = messages)
+  }
+
+  failed <- connect(function() stop("no VPN"))
+  expect_match(failed$messages, "Error: no VPN", all = FALSE)
+  expect_false(failed$pool$valid)
+  stopped <- connect(function() rlang::interrupt())
+  expect_match(stopped$messages, "Esc", all = FALSE)
+  expect_false(stopped$pool$valid)
+  ended <- connect(function() NULL)
+  expect_identical(DBI::dbGetQuery(ended$pool, "SELECT 1 AS n")$n, 1L)
+  pool::poolClose(ended$pool)
+})
+
+test_that("the connection that looks for the local database is closed after an error", {
+  db <- local_test_schema()
+  connect <- DBI::dbConnect
+  opened <- new.env()
+  local_mocked_bindings(
+    dbConnect = function(...) {
+      opened$con <- connect(...)
+      opened$con
+    },
+    dbGetQuery = function(...) stop("no answer"), .package = "DBI"
+  )
+
+  expect_error(quietly(postgres_connect_intern_function(
+    local_port = as.integer(Sys.getenv("BILLOMATICS_TEST_PG_PORT")), local_pw = "password", force_interactive = TRUE
+  )), "no answer")
+
+  expect_false(DBI::dbIsValid(opened$con))
 })
