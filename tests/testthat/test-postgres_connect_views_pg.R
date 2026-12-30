@@ -786,7 +786,7 @@ test_that("a view in use does not stop the sync from ending", {
                      needed_tables = paste0(sides$local$schema, ".top"), update_local_tables = TRUE)
   ))
 
-  expect_match(messages, "top could not be created here: .*lock timeout.*The local view is kept", all = FALSE)
+  expect_match(messages, "top could not be created here: .*another program is using.*The local view is kept", all = FALSE)
   # The setting of the user's connection is as before
   expect_identical(DBI::dbGetQuery(sides$local$con, "SHOW lock_timeout")$lock_timeout, "1min")
 })
@@ -1364,6 +1364,32 @@ test_that("a call ends at once when the connection to the local database is lost
   expect_match(messages, "Error: The connection to the local database was lost", all = FALSE)
 })
 
+test_that("a table counts as failed when the local connection is lost while it gets its indexes", {
+  sides <- local_older_copies()
+  db <- sides$local
+  run_sql(sides$production, db, "INSERT INTO {s}.leads (id) SELECT generate_series(2, 5)",
+          "CREATE TABLE {s}.fresh (id int)", "CREATE INDEX idx_leads ON {s}.leads (ref)", "CREATE INDEX idx_fresh ON {s}.fresh (id)")
+  execute <- DBI::dbExecute
+
+  for (table in c("leads", "fresh")) {
+    first <- local_other_session()
+    id <- DBI::dbGetQuery(first, "SELECT pg_backend_pid() AS id")$id
+    messages <- local({
+      local_mocked_bindings(dbExecute = function(conn, statement, ...) {
+        if (grepl(paste0("CREATE INDEX idx_", table), statement)) {
+          DBI::dbGetQuery(db$con, sprintf("SELECT pg_terminate_backend(%d, 5000)", id))
+        }
+        execute(conn, statement, ...)
+      }, .package = "DBI")
+      suppressWarnings(sync_with(list(con = first, schema = db$schema), table))
+    })
+    expect_match(messages, "Error: The connection to the local database was lost", all = FALSE)
+  }
+
+  expect_identical(rows_of(db, "leads")$id, 1L)
+  expect_identical(local_copy_states(db$con, paste0(db$schema, ".leads"))[[1]], "old")
+})
+
 test_that("a view whose columns have changed on production gets the new columns", {
   sides <- local_older_copies()
   db <- sides$local
@@ -1381,6 +1407,31 @@ test_that("a view whose columns have changed on production gets the new columns"
   expect_length(dropped_definitions(db, "refs"), 1)
   expect_identical(dropped_definitions(db, "number"), character())
   expect_false(any(grepl("^Error", messages)))
+})
+
+test_that("a view whose columns have changed stays when a materialized view or a function needs it", {
+  sides <- local_older_copies()
+  db <- sides$local
+  sync_with(db, "leads")
+  run_sql(sides$production, db, "CREATE VIEW {s}.v AS SELECT id AS lead_id FROM {s}.leads")
+  run_sql(db$con, db, "CREATE VIEW {s}.v AS SELECT id, ref FROM {s}.leads", "CREATE VIEW {s}.top AS SELECT id FROM {s}.v",
+          "CREATE MATERIALIZED VIEW {s}.mine AS SELECT count(*)::int AS n FROM {s}.top",
+          "CREATE FUNCTION {s}.first_v() RETURNS SETOF {s}.v LANGUAGE sql AS 'SELECT * FROM {s}.v LIMIT 1'")
+
+  messages <- sync_with(db, "v", update_local_tables = TRUE)
+
+  kept <- grep("view \\S+\\.v could not be created here: .*The local view is kept", messages, value = TRUE)
+  expect_match(kept, "materialized view \\S+\\.mine depends on")
+  expect_match(kept, "function \\S+\\.first_v\\(\\) depends on")
+  expect_named(rows_of(db, "v"), c("id", "ref"))
+  expect_identical(rows_of(db, "mine")$n, 1L)
+  expect_identical(rows_of(db, "first_v()")$id, 1L)
+  expect_identical(rows_of(db, "top")$id, 1L)
+  expect_length(dropped_definitions(db, "top"), 0)
+
+  run_sql(db$con, db, "DROP MATERIALIZED VIEW {s}.mine", "DROP FUNCTION {s}.first_v()")
+  sync_with(db, "v", update_local_tables = TRUE)
+  expect_named(rows_of(db, "v"), "lead_id")
 })
 
 test_that("a pool that the call has made itself is closed after an error and after Esc, and open otherwise", {

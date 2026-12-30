@@ -399,7 +399,8 @@ test_that("a constraint that does not fit is left out with a message, and the re
     indexes = data.frame(indexdef = sprintf("CREATE INDEX idx_code ON %s USING btree (code)", table)),
     triggers = data.frame(trigger_name = "trg", trigger_definition = sprintf(
       "CREATE TRIGGER trg BEFORE UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION %s.missing()", table, db$schema
-    ))
+    )),
+    column_comments = data.frame(column_name = c("id", "code"), column_comment = c(NA, "it's a \\ code"))
   )
 
   messages <- testthat::capture_messages(
@@ -412,7 +413,35 @@ test_that("a constraint that does not fit is left out with a message, and the re
   indexes <- DBI::dbGetQuery(db$con, sprintf("SELECT indexname FROM pg_indexes WHERE schemaname = '%s' ORDER BY 1",
                                              db$schema))$indexname
   expect_identical(indexes, c("idx_code", "t_pkey"))
+  comment <- DBI::dbGetQuery(db$con, sprintf("SELECT col_description('%s'::regclass, 2) AS text", table))$text
+  expect_identical(comment, "it's a \\ code")
   expect_identical(DBI::dbGetQuery(db$con, sprintf("INSERT INTO %s (code) VALUES ('c') RETURNING id", table))$id, 4L)
+})
+
+test_that("an index that fails for another reason than the data, such as a full disk, leaves the old table", {
+  db <- local_test_schema()
+  table <- paste0(db$schema, ".t")
+  DBI::dbExecute(db$con, sprintf("CREATE TABLE %s AS SELECT 7 AS id", table))
+  data <- data.frame(id = 1:3)
+  # Calls a function that fails with this error, as PostgreSQL does when it builds the index
+  write_with <- function(error) {
+    DBI::dbExecute(db$con, sprintf(paste(
+      "CREATE OR REPLACE FUNCTION %s.failing(integer) RETURNS integer LANGUAGE plpgsql IMMUTABLE AS",
+      "$$ BEGIN RAISE EXCEPTION 'no index' USING ERRCODE = '%s'; END $$"
+    ), db$schema, error))
+    write_table_with_metadata(db$con, db$schema, "t", local_table_file(data), names(data), list(
+      data_types = data.frame(column_name = "id", data_type = "integer"),
+      indexes = data.frame(indexdef = sprintf("CREATE INDEX idx ON %s ((%s.failing(id)))", table, db$schema))
+    ), character())
+  }
+  ids <- function() DBI::dbGetQuery(db$con, sprintf("SELECT id FROM %s ORDER BY 1", table))$id
+
+  for (error in c("disk_full", "out_of_memory", "query_canceled", "io_error")) {
+    expect_error(write_with(error), "no index")
+    expect_identical(ids(), 7L)
+  }
+  expect_message(write_with("division_by_zero"), "an index .* could not be added: no index")
+  expect_identical(ids(), 1:3)
 })
 
 test_that("a function whose code has a plus sign is created", {

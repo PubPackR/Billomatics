@@ -1121,7 +1121,9 @@ table_in_use <- "another program is using the table or a view on it"
 #' @param con Local DBI connection.
 #' @param name Fully qualified name of the table or view, `"schema.name"`; it can be missing.
 #' @param then SQL to run after the drop, with a semicolon at its end.
-#' @param kind `"TABLE"` or `"VIEW"`.
+#' @param kind `"TABLE"` or `"VIEW"`. For a view, `then` creates it anew. The view is dropped only if its columns
+#'   have changed, and only together with other views: when a materialized view or a function needs it, that is
+#'   an error, because it would not come back.
 #' @return `invisible(NULL)`; called for its effect. All of it is one statement: after an error, the table and
 #'   its views are as they were. The error is `table_in_use` when another program has not freed the table within
 #'   the `lock_timeout` that `postgres_connect()` sets.
@@ -1130,8 +1132,29 @@ drop_local_relation <- function(con, name, then = "", kind = "TABLE") {
   # ---- start ---- #
   create_dropped_views(con)
   quoted <- quote_pg_table(name)
-  # LOCK TABLE on a view locks the tables under it too. This one changes nothing and locks only the view
-  lock <- if (kind == "VIEW") "ALTER VIEW %s RESET (security_barrier);" else "LOCK TABLE %s IN ACCESS EXCLUSIVE MODE;"
+  if (kind == "VIEW") {
+    # PostgreSQL changes the columns of a view only when it is dropped before
+    try_without_drop <- paste("BEGIN", then, "RETURN; EXCEPTION WHEN invalid_table_definition THEN NULL; END;")
+    # LOCK TABLE on a view locks the tables under it too. This one changes nothing and locks only the view
+    lock <- sprintf("ALTER VIEW %s RESET (security_barrier);", quoted)
+    # Without CASCADE, and with the names of all views on it: PostgreSQL then refuses when anything else needs one
+    drop <- paste0("EXECUTE (
+          WITH RECURSIVE views AS (
+            SELECT to_regclass(", DBI::dbQuoteString(con, quoted), ")::oid AS id
+            UNION
+            SELECT reader.oid
+            FROM views
+            JOIN pg_catalog.pg_depend d ON d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = views.id
+              AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+            JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid
+            JOIN pg_catalog.pg_class reader ON reader.oid = r.ev_class AND reader.relkind = 'v'
+          )
+          SELECT 'DROP VIEW ' || string_agg(id::regclass::text, ', ') FROM views);")
+  } else {
+    try_without_drop <- ""
+    lock <- sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE;", quoted)
+    drop <- sprintf("DROP TABLE %s CASCADE;", quoted)
+  }
   dropped <- paste0(
     "unnest(saved_names, saved_definitions) AS saved (name, definition) WHERE saved.name NOT IN (SELECT name FROM (",
     local_views_query, ") AS still_there)"
@@ -1140,13 +1163,15 @@ drop_local_relation <- function(con, name, then = "", kind = "TABLE") {
     DECLARE
       saved_names text[];
       saved_definitions text[];
+      depending text;
     BEGIN
       SET LOCAL client_min_messages = warning;
+      ", try_without_drop, "
       IF to_regclass(", DBI::dbQuoteString(con, quoted), ") IS NOT NULL THEN
-        ", sprintf(lock, quoted), "
+        ", lock, "
         SELECT array_agg(name), array_agg(definition) INTO saved_names, saved_definitions
         FROM (", local_views_query, ") AS local_views;
-        DROP ", kind, " ", quoted, " CASCADE;
+        ", drop, "
       END IF;
       ", then, "
       DELETE FROM billomatics_sync.dropped_views WHERE ctid = ANY (ARRAY(
@@ -1155,8 +1180,13 @@ drop_local_relation <- function(con, name, then = "", kind = "TABLE") {
         FOR UPDATE OF kept SKIP LOCKED));
       INSERT INTO billomatics_sync.dropped_views (view_name, definition, dropped_at, try_again)
       SELECT saved.name, saved.definition, now(), true FROM ", dropped, ";
-    EXCEPTION WHEN lock_not_available OR deadlock_detected THEN
-      RAISE EXCEPTION '", table_in_use, "';
+    EXCEPTION
+      WHEN lock_not_available OR deadlock_detected THEN
+        RAISE EXCEPTION '", table_in_use, "';
+      WHEN dependent_objects_still_exist THEN
+        GET STACKED DIAGNOSTICS depending = PG_EXCEPTION_DETAIL;
+        RAISE EXCEPTION 'its columns have changed, but the local view is still needed: %. Drop that to get the new one',
+          replace(depending, chr(10), ', ');
     END $billomatics$"))
   invisible(NULL)
 }
@@ -1241,12 +1271,12 @@ write_table_with_metadata <- function(con, schema, table_name, table_file, file_
 #' Foreign keys to tables of this run, identity column and primary key, unique constraints, NOT NULL, defaults,
 #' indexes, comments, check constraints and triggers. The sequences continue after the highest value.
 #'
-#' @param con Local DBI connection with an open transaction. One of these that cannot be added is left out, and
-#'   the transaction goes on without it.
+#' @param con Local DBI connection with an open transaction. One of these that does not fit the rows or the local
+#'   database is left out, and the transaction goes on without it.
 #' @param schema,table_name The local table, with all its rows.
 #' @param metadata,available_tables,verbose As for `write_table_with_metadata()`.
-#' @return Messages for the user, such as those on what was left out. Stops when another program holds something
-#'   up; the transaction then has to start anew.
+#' @return Messages for the user, such as those on what was left out. Stops at any other error, such as a full disk
+#'   or a lost connection. When another program holds something up, the transaction then has to start anew.
 #' @noRd
 add_table_properties <- function(con, schema, table_name, metadata, available_tables, verbose = FALSE) {
   # ---- start ---- #
@@ -1254,15 +1284,29 @@ add_table_properties <- function(con, schema, table_name, metadata, available_ta
   notes <- new.env()
   notes$text <- character()
   note <- function(...) notes$text <- c(notes$text, sprintf(...))
+  # PostgreSQL decides what may be left out, as it knows the kind of an error and RPostgres passes on only the
+  # text. An error of the first WHEN has nothing to do with the table, so it ends the transaction. So does a lost
+  # connection. as.character(), because dbQuoteString() does not quote what glue_sql() has made
   add <- function(what, sql, tell = TRUE) {
-    error <- tryCatch({
-      run_in_transaction(con, function(con) DBI::dbExecute(con, sql))
-      NULL
-    }, error = conditionMessage)
-    if (is.null(error)) return(TRUE)
-    if (is_lock_timeout(error)) stop(error, call. = FALSE)
-    if (tell) note("\u26a0 Table %s.%s: %s could not be added: %s", schema, table_name, what, error)
-    FALSE
+    DBI::dbExecute(con, paste0("DO $billomatics$
+      DECLARE
+        detail text;
+      BEGIN
+        PERFORM set_config('billomatics.left_out', '', true);
+        EXECUTE ", DBI::dbQuoteString(con, as.character(sql)), ";
+      EXCEPTION
+        WHEN lock_not_available OR transaction_rollback OR insufficient_resources OR operator_intervention
+            OR system_error THEN
+          RAISE;
+        WHEN OTHERS THEN
+          GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+          PERFORM set_config('billomatics.left_out', concat_ws(': ', SQLERRM, nullif(detail, '')), true);
+      END $billomatics$"))
+    error <- DBI::dbGetQuery(con, "SELECT current_setting('billomatics.left_out') AS error")$error
+    if (tell && nzchar(error)) {
+      note("\u26a0 Table %s.%s: %s could not be added: %s", schema, table_name, what, error)
+    }
+    !nzchar(error)
   }
   schema_quoted <- DBI::dbQuoteIdentifier(con, schema)
   table_name_quoted <- DBI::dbQuoteIdentifier(con, table_name)
@@ -1735,8 +1779,9 @@ add_production_view <- function(views, name, sql, first) {
 #' A view comes back with its local definition; production's stands in when that no longer fits. With
 #' production_first it is the other way round, also for a view that exists. That one is dropped first, with the
 #' views on it, if its columns have changed; they then come back like the others. A local table with the name of a
-#' production view is replaced by the view. What was there stays when the view cannot be created. A view or table that
-#' exists and that another program holds up counts as failed after the `lock_timeout` of the sync.
+#' production view is replaced by the view. What was there stays when the view cannot be created, or when it
+#' would have to be dropped and a materialized view or a function needs it. A view or table that exists and that
+#' another program holds up counts as failed after the `lock_timeout` of the sync.
 #'
 #' @param con Local DBI connection.
 #' @param state An environment with `views`, the data frame of `view_rows()`.
@@ -1759,15 +1804,15 @@ restore_local_views <- function(con, state, wait = TRUE) {
     }, error = function(e) conditionMessage(e))
   }
   create_from_production <- function(name, sql, relations) {
-    there <- relations$is_table[relations$name == name]
-    # When the view fails, what has its name is not dropped either. A second semicolon after the definition is
-    # an error
-    replace <- function(kind) {
-      error_of(drop_local_relation(con, name, then = paste0(sub("[;[:space:]]+$", "", sql), ";"), kind = kind))
+    is_table <- relations$is_table[relations$name == name]
+    error <- if (length(is_table) > 0) {
+      # When the view fails, what has its name is not dropped either. A second semicolon after the definition is
+      # an error
+      error_of(drop_local_relation(con, name, then = paste0(sub("[;[:space:]]+$", "", sql), ";"),
+                                   kind = if (is_table) "TABLE" else "VIEW"))
+    } else {
+      error_of(DBI::dbExecute(con, sql))
     }
-    error <- if (any(there)) replace("TABLE") else error_of(DBI::dbExecute(con, sql))
-    # PostgreSQL changes the columns of a view only when it is dropped before
-    if (any(!there) && !is.na(error) && !is_lock_timeout(error)) error <- replace("VIEW")
     if (is.na(error)) message(sprintf("\u2705 View %s created.", name))
     error
   }
