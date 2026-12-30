@@ -357,35 +357,27 @@ local_table_file <- function(data, env = parent.frame()) {
   path
 }
 
-# A table whose column nr takes its default from the sequence t_nr_seq
-write_serial_table <- function(db, data) {
-  metadata <- list(
-    default_values = data.frame(column_name = "nr",
-                                column_default = glue::glue("nextval('{db$schema}.t_nr_seq'::regclass)")),
-    data_types = data.frame(column_name = c("nr", "label"), data_type = c("integer", "text"))
-  )
-  quietly(write_table_with_metadata(db$con, db$schema, "t", local_table_file(data), names(data), metadata,
-                                    available_tables = character()))
+# Rules as get_table_metadata() gives them; the names of the arguments are those in the messages
+rules <- function(..., kind = "other", detail = "") {
+  definitions <- c(...)
+  data.frame(kind = kind, name = names(definitions), definition = unname(definitions), detail = detail)
 }
 
-next_value <- function(db) {
-  as.numeric(DBI::dbGetQuery(db$con, glue::glue("SELECT nextval('{db$schema}.t_nr_seq') AS n"))$n)
-}
-
-test_that("a serial column's sequence continues after the highest written value", {
+test_that("a serial column's sequence continues after the highest value, and starts at 1 in an empty table", {
   db <- local_test_schema()
+  local_remote_psql()
+  for (table in c("filled", "empty")) {
+    DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.{table} (nr serial, label text)"))
+  }
+  DBI::dbExecute(db$con, glue::glue("INSERT INTO {db$schema}.filled VALUES (3, 'x'), (1, 'x'), (2, 'x')"))
 
-  write_serial_table(db, data.frame(nr = c(3L, 1L, 2L), label = "x"))
+  for (table in c("filled", "empty")) pull(db, table)
 
-  expect_identical(next_value(db), 4)
-})
-
-test_that("a serial column's sequence starts at 1 in an empty table", {
-  db <- local_test_schema()
-
-  write_serial_table(db, data.frame(nr = integer(), label = character()))
-
-  expect_identical(next_value(db), 1)
+  next_nr <- function(table) {
+    DBI::dbGetQuery(db$con, glue::glue("INSERT INTO {db$schema}.{table} (label) VALUES ('y') RETURNING nr"))$nr
+  }
+  expect_identical(next_nr("filled"), 4L)
+  expect_identical(next_nr("empty"), 1L)
 })
 
 test_that("a constraint that does not fit is left out with a message, and the rest is there", {
@@ -394,13 +386,13 @@ test_that("a constraint that does not fit is left out with a message, and the re
   data <- data.frame(id = 1:3, code = c("a", "a", "b"))
   metadata <- list(
     data_types = data.frame(column_name = names(data), data_type = c("integer", "text")),
-    identity_keys = data.frame(column_name = "id"),
-    unique_constraints = data.frame(constraint_name = "uq_code", column_name = "code"),
-    indexes = data.frame(indexdef = sprintf("CREATE INDEX idx_code ON %s USING btree (code)", table)),
-    triggers = data.frame(trigger_name = "trg", trigger_definition = sprintf(
-      "CREATE TRIGGER trg BEFORE UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION %s.missing()", table, db$schema
-    )),
-    column_comments = data.frame(column_name = c("id", "code"), column_comment = c(NA, "it's a \\ code"))
+    rules = rules(
+      "the unique constraint uq_code" = sprintf("ALTER TABLE %s ADD CONSTRAINT uq_code UNIQUE (code)", table),
+      "the index idx_code" = sprintf("CREATE INDEX idx_code ON %s USING btree (code)", table),
+      "the trigger trg" = sprintf("CREATE TRIGGER trg BEFORE UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION %s.missing()",
+                                  table, db$schema),
+      "the primary key pk_t" = sprintf("ALTER TABLE %s ADD CONSTRAINT pk_t PRIMARY KEY (id)", table)
+    )
   )
 
   messages <- testthat::capture_messages(
@@ -412,10 +404,45 @@ test_that("a constraint that does not fit is left out with a message, and the re
   expect_match(messages[2], "t: the trigger trg could not be added: .*missing")
   indexes <- DBI::dbGetQuery(db$con, sprintf("SELECT indexname FROM pg_indexes WHERE schemaname = '%s' ORDER BY 1",
                                              db$schema))$indexname
-  expect_identical(indexes, c("idx_code", "t_pkey"))
-  comment <- DBI::dbGetQuery(db$con, sprintf("SELECT col_description('%s'::regclass, 2) AS text", table))$text
-  expect_identical(comment, "it's a \\ code")
-  expect_identical(DBI::dbGetQuery(db$con, sprintf("INSERT INTO %s (code) VALUES ('c') RETURNING id", table))$id, 4L)
+  expect_identical(indexes, c("idx_code", "pk_t"))
+})
+
+test_that("a foreign key that does not fit is left out with a message, and one to a table not loaded without", {
+  db <- local_test_schema()
+  # The parent lacks the row that the child has got in the meantime
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.parent (id int PRIMARY KEY)"))
+  data <- data.frame(id = 1L)
+  metadata <- list(
+    data_types = data.frame(column_name = "id", data_type = "integer"),
+    rules = rules("the foreign key fk_parent" = glue::glue(
+      "ALTER TABLE {db$schema}.t ADD CONSTRAINT fk_parent FOREIGN KEY (id) REFERENCES {db$schema}.parent (id)"
+    ), kind = "foreign key", detail = paste0(db$schema, ".parent"))
+  )
+  write_with <- function(available_tables) {
+    testthat::capture_messages(write_table_with_metadata(
+      db$con, db$schema, "t", local_table_file(data), names(data), metadata, available_tables
+    ))
+  }
+
+  messages <- write_with(paste0(db$schema, ".parent"))
+  expect_match(messages, "t: the foreign key fk_parent could not be added: .*fk_parent")
+  expect_identical(write_with(character()), character())
+  expect_identical(DBI::dbGetQuery(db$con, sprintf("SELECT id FROM %s.t", db$schema))$id, 1L)
+})
+
+test_that("the columns and rules of a table are read with one command", {
+  db <- local_test_schema()
+  commands <- local_remote_psql()
+  DBI::dbExecute(db$con, glue::glue("CREATE TABLE {db$schema}.it (\"it's\" int PRIMARY KEY, b int DEFAULT 1)"))
+
+  metadata <- get_table_metadata(paste0(db$schema, ".it"), "session")
+  missing <- get_table_metadata(paste0(db$schema, ".it's not there"), "session")
+
+  expect_length(commands(), 2)
+  expect_identical(metadata$data_types, data.frame(column_name = c("it's", "b"), data_type = "integer"))
+  expect_identical(metadata$rules$name,
+                   c("NOT NULL for it's", "the primary key it_pkey", "the default of the column b"))
+  expect_identical(vapply(missing, nrow, 0L), c(data_types = 0L, generated_columns = 0L, rules = 0L))
 })
 
 test_that("an index that fails for another reason than the data, such as a full disk, leaves the old table", {
@@ -431,7 +458,7 @@ test_that("an index that fails for another reason than the data, such as a full 
     ), db$schema, text, error))
     write_table_with_metadata(db$con, db$schema, "t", local_table_file(data), names(data), list(
       data_types = data.frame(column_name = "id", data_type = "integer"),
-      indexes = data.frame(indexdef = sprintf("CREATE INDEX idx ON %s ((%s.failing(id)))", table, db$schema))
+      rules = rules("the index idx" = sprintf("CREATE INDEX idx ON %s ((%s.failing(id)))", table, db$schema))
     ), character())
   }
   ids <- function() DBI::dbGetQuery(db$con, sprintf("SELECT id FROM %s ORDER BY 1", table))$id
@@ -447,7 +474,7 @@ test_that("an index that fails for another reason than the data, such as a full 
     expect_error(write_with("object_not_in_prerequisite_state", text), text)
     expect_identical(ids(), 7L)
   }
-  expect_message(write_with("division_by_zero"), "an index .* could not be added: no index")
+  expect_message(write_with("division_by_zero"), "the index idx could not be added: no index")
   expect_identical(ids(), 1:3)
 })
 
@@ -459,12 +486,11 @@ test_that("a sequence in another schema than its table is left out with a messag
   messages <- testthat::capture_messages(
     write_table_with_metadata(db$con, db$schema, "t", local_table_file(data), names(data), list(
       data_types = data.frame(column_name = "id", data_type = "integer"),
-      default_values = data.frame(column_name = "id",
-                                  column_default = sprintf("nextval('%s.t_seq'::regclass)", other$schema))
+      rules = rules("the sequence t_seq" = sprintf("CREATE SEQUENCE %s.t_seq OWNED BY %s.t.id", other$schema, db$schema))
     ), character())
   )
 
-  expect_match(messages, "the sequence .*t_seq could not be added: sequence must be in same schema", all = FALSE)
+  expect_match(messages, "the sequence t_seq could not be added: sequence must be in same schema")
   expect_identical(DBI::dbGetQuery(db$con, sprintf("SELECT id FROM %s.t ORDER BY 1", db$schema))$id, 1:3)
 })
 

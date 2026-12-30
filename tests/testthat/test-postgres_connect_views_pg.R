@@ -1478,3 +1478,114 @@ test_that("the connection that looks for the local database is closed after an e
 
   expect_false(DBI::dbIsValid(opened$con))
 })
+
+# Every rule of the test's tables, as PostgreSQL writes it
+table_rules <- function(con, db) {
+  rules <- DBI::dbGetQuery(con, sprintf("
+    WITH t AS (
+      SELECT oid AS id, relname::text AS table_name FROM pg_class
+      WHERE relnamespace = '%s'::regnamespace AND relkind = 'r'
+    )
+    SELECT table_name, 'NOT NULL ' || attname AS rule
+      FROM t JOIN pg_attribute ON attrelid = id AND attnum > 0 AND attnotnull
+    UNION ALL SELECT table_name, 'identity ' || attname FROM t JOIN pg_attribute ON attrelid = id AND attidentity <> ''
+    UNION ALL SELECT table_name, pg_get_indexdef(indexrelid) FROM t JOIN pg_index ON indrelid = id
+    UNION ALL SELECT table_name, conname || ' ' || pg_get_constraintdef(k.oid)
+      FROM t JOIN pg_constraint k ON conrelid = id AND contype IN ('p', 'u', 'x', 'c', 'f')
+    UNION ALL SELECT table_name, 'default ' || adnum || ' ' || pg_get_expr(adbin, adrelid)
+      FROM t JOIN pg_attrdef ON adrelid = id
+    UNION ALL SELECT table_name, 'comment ' || objsubid || ' ' || description
+      FROM t JOIN pg_description ON objoid = id AND classoid = 'pg_class'::regclass
+    UNION ALL SELECT table_name, pg_get_triggerdef(g.oid) FROM t JOIN pg_trigger g ON tgrelid = id AND NOT tgisinternal
+  ", db$schema))
+  sort(paste(rules$table_name, rules$rule), method = "radix")
+}
+
+test_that("a synced table has the same keys, NOT NULL rules, indexes, checks, defaults and comments", {
+  sides <- local_older_copies()
+  db <- sides$local
+  # The table that a foreign key points to comes after it
+  tables <- c("Order Items", "log", "parent")
+  run_sql(
+    sides$production, db, "DROP TABLE {s}.leads, {s}.calls",
+    "CREATE FUNCTION {s}.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$",
+    "CREATE TABLE {s}.parent (a int, b int, CONSTRAINT pk_other PRIMARY KEY (b, a))",
+    # Its first NOT NULL column is not in the key, and its identity column is not the key
+    "CREATE TABLE {s}.\"Order Items\" (
+      kind text NOT NULL, nr bigint GENERATED ALWAYS AS IDENTITY, \"Order ID\" text PRIMARY KEY, a int, b int,
+      above text CONSTRAINT fk_above REFERENCES {s}.\"Order Items\",
+      amount numeric(12,2) CHECK (amount > 0), doubled numeric GENERATED ALWAYS AS (amount * 2) STORED,
+      v1 text DEFAULT 'x|y', v2 text DEFAULT E'two\\nlines', v3 text DEFAULT ' it''s \\ ', v4 serial, period int4range,
+      CONSTRAINT fk_two FOREIGN KEY (b, a) REFERENCES {s}.parent ON DELETE SET NULL ON UPDATE CASCADE,
+      CONSTRAINT uq_nulls UNIQUE NULLS NOT DISTINCT (v1, v4),
+      CONSTRAINT uq_late UNIQUE (v2) DEFERRABLE INITIALLY DEFERRED,
+      CONSTRAINT uq_include UNIQUE (v3) INCLUDE (kind), CONSTRAINT ex EXCLUDE USING gist (period WITH &&),
+      CONSTRAINT pipe CHECK (v1 || '|' <> '|')
+    )",
+    "INSERT INTO {s}.parent VALUES (1, 2)",
+    "INSERT INTO {s}.\"Order Items\" (kind, \"Order ID\", a, b, above, amount)
+      VALUES ('UNIQUE', 'A 1', 1, 2, 'A 1', 5)",
+    "ALTER TABLE {s}.\"Order Items\" ADD CONSTRAINT late CHECK (kind = 'new') NOT VALID",
+    "CREATE UNIQUE INDEX uq_plain ON {s}.\"Order Items\" (kind)",
+    "CREATE UNIQUE INDEX uq_partial ON {s}.\"Order Items\" (lower(kind)) WHERE a > 1",
+    "CREATE INDEX idx_word ON {s}.\"Order Items\" ((v1 || '|')) WHERE kind = 'UNIQUE'",
+    "COMMENT ON TABLE {s}.\"Order Items\" IS E'  a table\\nwith | and \\\\ '",
+    "COMMENT ON COLUMN {s}.\"Order Items\".\"Order ID\" IS 'it''s x | y'",
+    "CREATE TRIGGER trg BEFORE UPDATE ON {s}.\"Order Items\" FOR EACH ROW WHEN (NEW.v1 <> 'x|y')
+      EXECUTE FUNCTION {s}.touch()",
+    "CREATE TABLE {s}.log (id bigint GENERATED ALWAYS AS IDENTITY, note text)",
+    "INSERT INTO {s}.log (note) VALUES ('a'), ('b')"
+  )
+  run_sql(db$con, db, "DROP TABLE {s}.leads, {s}.calls")
+  on_production <- table_rules(sides$production, db)
+  # Production does not use these two, so they stay out
+  run_sql(sides$production, db, "CREATE INDEX idx_invalid ON {s}.log (note)",
+          "UPDATE pg_index SET indisvalid = FALSE WHERE indexrelid = '{s}.idx_invalid'::regclass",
+          "CREATE TRIGGER off BEFORE UPDATE ON {s}.log FOR EACH ROW EXECUTE FUNCTION {s}.touch()",
+          "ALTER TABLE {s}.log DISABLE TRIGGER off")
+
+  messages <- sync_with(db, tables)
+
+  expect_no_match(messages, "could not be added|Error")
+  expect_identical(table_rules(db$con, db), on_production)
+  # The identity column and the sequence go on after the highest value, and ids from production are accepted
+  run_sql(db$con, db, "INSERT INTO {s}.log (note) VALUES ('c')", "INSERT INTO {s}.log (id, note) VALUES (9, 'd')")
+  expect_equal(as.numeric(rows_of(db, "log")$id), c(1, 2, 3, 9))
+})
+
+test_that("a foreign key comes back when only the table that it points to is renewed", {
+  sides <- local_older_copies()
+  db <- sides$local
+  run_sql(sides$production, db, "CREATE TABLE {s}.parent (id int PRIMARY KEY, updated_at timestamptz DEFAULT now())",
+          "CREATE TABLE {s}.child (id int REFERENCES {s}.parent, updated_at timestamptz DEFAULT now())",
+          "INSERT INTO {s}.parent VALUES (1)", "INSERT INTO {s}.child VALUES (1)")
+  sync_with(db, c("parent", "child"))
+  run_sql(sides$production, db, "INSERT INTO {s}.parent VALUES (2)")
+
+  messages <- sync_with(db, c("parent", "child"), update_local_tables = TRUE)
+
+  expect_no_match(messages, "\\.child\n|Error")
+  expect_identical(sort(rows_of(db, "parent")$id), 1:2)
+  expect_identical(table_rules(db$con, db)[1], paste0(
+    "child child_id_fkey FOREIGN KEY (id) REFERENCES ", db$schema, ".parent(id)"
+  ))
+})
+
+test_that("a key or index gets another name when a local table has the name that production gives it", {
+  sides <- local_older_copies()
+  db <- sides$local
+  # Production has renamed the table since, and its indexes have kept their names
+  create <- c("CREATE TABLE {s}.\"My table\" (id int PRIMARY KEY, code text)",
+              "CREATE UNIQUE INDEX \"My index\" ON {s}.\"My table\" (code)")
+  both_sides(sides, create)
+  run_sql(sides$production, db, "ALTER TABLE {s}.\"My table\" RENAME TO old_table")
+
+  messages <- sync_with(db, "old_table")
+
+  expect_no_match(messages, "could not be added|Error")
+  indexes <- DBI::dbGetQuery(db$con, sprintf(
+    "SELECT indexdef FROM pg_indexes WHERE schemaname = '%s' AND tablename = 'old_table' ORDER BY 1", db$schema
+  ))$indexdef
+  expect_match(indexes, "^CREATE UNIQUE INDEX old_table_(code_idx|pkey) ON ")
+  expect_length(indexes, 2)
+})

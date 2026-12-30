@@ -331,6 +331,18 @@ sync <- function(...) {
   suppressMessages(postgres_connect(con = "local_con", force_interactive = TRUE, ...))
 }
 
+test_that("postgres_connect() connects to production with the certificate it is given", {
+  seen <- new.env()
+  local_mocked_bindings(postgres_connect_intern_function = function(ssl_cert_path, ...) {
+    seen$ssl_cert_path <- ssl_cert_path
+    "con"
+  })
+
+  quietly(postgres_connect(postgres_keys = list(), ssl_cert_path = "own.pem", force_interactive = FALSE))
+
+  expect_identical(seen$ssl_cert_path, "own.pem")
+})
+
 test_that("postgres_connect() syncs only into the local database", {
   mock_sync(environment(), database = "studyflix_prod")
 
