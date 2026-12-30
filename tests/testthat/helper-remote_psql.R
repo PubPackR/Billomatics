@@ -1,6 +1,6 @@
 # For the tests of the local sync, the throwaway PostgreSQL of helper-postgres.R is also the production
-# side: ssh::ssh_exec_internal() and ssh::ssh_exec_wait() run the remote psql command in a local bash,
-# through a pg service file that points at the test server.
+# side: ssh::ssh_exec_wait() runs the remote psql command in a local bash, through a pg service file that
+# points at the test server.
 
 quietly <- function(expr) {
   utils::capture.output(result <- suppressMessages(expr))
@@ -24,6 +24,10 @@ run_in_bash <- function(bash, command, during = NULL) {
   status <- tempfile()
   on.exit(unlink(c(script, wrapper, errors, status)))
   bash_path <- function(path) shQuote(normalizePath(path, winslash = "/", mustWork = FALSE), type = "sh")
+  # psql on Windows ends its lines with CRLF; the production host writes LF
+  if (.Platform$OS.type == "windows") {
+    command <- paste0("dd() { sed -b 's/\\r$//' | command dd \"$@\"; }\n", command)
+  }
   writeBin(charToRaw(enc2utf8(command)), script)
   writeBin(charToRaw(sprintf("bash %s 2> %s\necho $? > %s\n", bash_path(script), bash_path(errors),
                              bash_path(status))), wrapper)
@@ -39,15 +43,8 @@ run_in_bash <- function(bash, command, during = NULL) {
     received[[length(received) + 1]] <- bytes
   }
   close(output)
-  bytes <- unlist(received)
-  # psql on Windows ends its lines with CRLF; the production host writes LF
-  if (.Platform$OS.type == "windows" && length(bytes) > 1) {
-    before_lf <- which(bytes == as.raw(10)) - 1
-    before_lf <- before_lf[before_lf > 0]
-    drop <- before_lf[bytes[before_lf] == as.raw(13)]
-    if (length(drop) > 0) bytes <- bytes[-drop]
-  }
-  list(status = as.integer(readLines(status)), stdout = as.raw(bytes), stderr = readBin(errors, "raw", 1e5))
+  list(status = as.integer(readLines(status)), stdout = as.raw(unlist(received)),
+       stderr = readBin(errors, "raw", 1e5))
 }
 
 # Returns the commands sent so far. `during` runs once, inside the first COPY of a table's rows
@@ -73,10 +70,6 @@ local_remote_psql <- function(env = parent.frame(), during = NULL, dbname = "pos
     run_in_bash(bash, command, hook)
   }
   local_mocked_bindings(
-    ssh_exec_internal = function(session, command, error) {
-      stopifnot(!error)
-      run(command)
-    },
     ssh_exec_wait = function(session, command, std_out, std_err) {
       result <- run(command)
       starts <- seq(1, by = 30000, length.out = ceiling(length(result$stdout) / 30000))

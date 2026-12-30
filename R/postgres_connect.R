@@ -757,25 +757,129 @@ remote_psql_script <- function(sql) {
 #'
 #' @param ssh_session An open SSH session (the session object, not the list).
 #' @param command The command, from `remote_psql()` or `remote_psql_script()`.
-#' @return The list from `ssh::ssh_exec_internal()` with status, stdout and stderr. Stops when the command
-#'   fails, and goes on with the interrupt when the user presses Esc.
+#' @return A list with `stdout`, the output as a raw vector. Stops when the command fails, and goes on with
+#'   the interrupt when the user presses Esc.
 #' @noRd
 run_remote <- function(ssh_session, command) {
   # ---- start ---- #
-  result <- ssh::ssh_exec_internal(ssh_session, command, error = FALSE)
-  if (is.null(result$status)) stop_interrupted()
-  if (!identical(result$status, 0L)) {
-    cause <- trimws(rawToChar(result$stderr))
-    stop(sprintf("the command on the server failed with status %d: %s", result$status,
-                 if (nzchar(cause)) cause else "it gave no cause"), call. = FALSE)
-  }
-  result
+  output <- rawConnection(raw(), "wb")
+  on.exit(close(output))
+  finished <- tryCatch(
+    receive_from_server(ssh_session, command, function(bytes) writeBin(bytes, output)),
+    error = function(e) stop("the command on the server failed: ", conditionMessage(e), call. = FALSE)
+  )
+  if (!finished) stop_interrupted()
+  list(stdout = rawConnectionValue(output))
 }
 
-#' Go on with an interrupt that ssh has caught
+#' Run a command on the production host and take its output piece by piece
 #'
-#' While a remote command runs, ssh catches Esc and gives `NULL` as the status. An interrupt and not an
-#' error, so that no `tryCatch(error = )` on the way takes it for a table that failed.
+#' The ssh package looks for Esc only when no data is waiting, which on a fast connection can be never. An
+#' interrupt during its callback ends only that call: the piece of up to 1 KB is lost, and the output goes on.
+#' So the callback here holds interrupts back and asks for them itself. In the moment before it does so, ssh
+#' can still lose a piece; the server therefore counts the bytes that it sends, and they must all arrive.
+#'
+#' @param ssh_session An open SSH session (the session object, not the list).
+#' @param command The command, from `remote_psql()` or `remote_psql_script()`.
+#' @param receive A function that takes a piece of the output, a raw vector.
+#' @return `TRUE`, or `FALSE` when the user has pressed Esc. Stops with the cause when the command fails or a
+#'   part of its output is missing.
+#' @noRd
+receive_from_server <- function(ssh_session, command, receive) {
+  # ---- start ---- #
+  state <- new.env()
+  state$stopped <- FALSE
+  state$pieces <- 0
+  state$bytes <- 0
+  state$report <- raw()
+
+  take_piece <- function(bytes) {
+    suspendInterrupts({
+      if (!state$stopped) {
+        receive(bytes)
+        state$bytes <- state$bytes + length(bytes)
+        state$pieces <- state$pieces + 1
+        # Asking each time would double the time that R needs. Asking more rarely than now loses key presses:
+        # R then looks for the interrupt by itself between two pieces, where ssh drops it
+        if (state$pieces %% 4 == 0 && stop_requested()) state$stopped <- TRUE
+      }
+      # The interrupt waits until ssh asks for one. What still arrives before that is dropped
+      if (state$stopped) rlang::interrupt()
+    })
+  }
+  status <- tryCatch(
+    ssh::ssh_exec_wait(ssh_session, reporting_command(command), std_out = take_piece,
+                       std_err = function(bytes) suspendInterrupts(state$report <- c(state$report, bytes))),
+    interrupt = function(e) NULL
+  )
+  if (state$stopped) stop_requested()  # Takes the interrupt that waits when ssh has not asked any more
+  # ssh gives NULL after an interrupt
+  if (state$stopped || is.null(status)) return(FALSE)
+
+  report <- read_server_report(state$report)
+  if (!identical(report$status, 0) || is.na(report$bytes)) {
+    # After a broken connection, psql's status or the count is missing
+    broken <- is.na(report$status) || report$status == 0
+    ended <- if (broken) "the connection ended early" else sprintf("psql ended with status %.0f", report$status)
+    stop(if (nzchar(report$cause)) report$cause else ended, call. = FALSE)
+  }
+  if (report$bytes != state$bytes) {
+    stop(sprintf("only %.0f of %.0f bytes arrived, for example after Esc", state$bytes, report$bytes), call. = FALSE)
+  }
+  TRUE
+}
+
+#' Whether the user has pressed Esc
+#'
+#' R looks for an interrupt once in about 1,000 steps of the code that it runs, so an empty loop is enough.
+#' Works inside of `suspendInterrupts()`, and takes the interrupt: the next call gives `FALSE`.
+#'
+#' @return `TRUE` or `FALSE`.
+#' @noRd
+stop_requested <- function() {
+  # ---- start ---- #
+  tryCatch({
+    allowInterrupts(for (i in seq_len(1100)) NULL)
+    FALSE
+  }, interrupt = function(e) TRUE)
+}
+
+#' A command that reports how it ended and how many bytes it has sent
+#'
+#' The report goes to stderr: psql's exit status, and the lines that `dd` writes when it is done.
+#'
+#' @param command The command, from `remote_psql()` or `remote_psql_script()`.
+#' @return The command with the report, for `read_server_report()`.
+#' @noRd
+reporting_command <- function(command) {
+  # ---- start ---- #
+  paste0("{ ", command, "\necho \"billomatics psql status $?\" >&2; } | LC_ALL=C dd bs=65536")
+}
+
+#' Read what a command has written to stderr
+#'
+#' @param stderr The raw bytes of stderr after a `reporting_command()`.
+#' @return A list with psql's `status` and the number of `bytes` sent, both `NA` when they are missing, and
+#'   `cause`, the text without these lines.
+#' @noRd
+read_server_report <- function(stderr) {
+  # ---- start ---- #
+  lines <- strsplit(iconv(rawToChar(stderr), "UTF-8", "UTF-8", sub = "byte"), "\r?\n")[[1]]
+  number_in <- function(pattern) {
+    found <- grepl(pattern, lines)
+    if (any(found)) as.numeric(sub(pattern, "\\1", lines[found][sum(found)])) else NA_real_
+  }
+  psql_status <- "^billomatics psql status ([0-9]+)$"
+  # dd's last line is "5000000 bytes (5.0 MB, 4.8 MiB) copied, 0.1 s, 50 MB/s", without the bracket for a few bytes
+  bytes_sent <- "^([0-9]+) bytes? (\\(.*\\) )?copied, .*$"
+  own <- grepl(paste(psql_status, bytes_sent, "^[0-9]+\\+[0-9]+ records (in|out)$", sep = "|"), lines)
+  list(status = number_in(psql_status), bytes = number_in(bytes_sent),
+       cause = trimws(paste(lines[!own], collapse = "\n")))
+}
+
+#' Go on with an interrupt that `receive_from_server()` has taken
+#'
+#' An interrupt and not an error, so that no `tryCatch(error = )` on the way takes it for a table that failed.
 #'
 #' @return Does not return.
 #' @noRd
@@ -835,39 +939,28 @@ download_table_via_ssh <- function(table, columns, path, ssh_session) {
   transfer <- new.env()
   transfer$bytes <- 0
   transfer$shown <- 0
-  transfer$errors <- raw()
 
   copy_to_file <- function() {
     target <- file(path, open = "wb")
     on.exit(close(target))
-    ssh::ssh_exec_wait(
-      ssh_session, command,
-      std_out = function(bytes) {
-        writeBin(bytes, target)
-        transfer$bytes <- transfer$bytes + length(bytes)
-        if (transfer$bytes - transfer$shown >= 1e6) {
-          transfer$shown <- transfer$bytes
-          cat(sprintf("\r  \u23f3 %.0f MB", transfer$bytes / 1e6))
-          flush.console()
-        }
-      },
-      std_err = function(bytes) transfer$errors <- c(transfer$errors, bytes)
-    )
+    receive_from_server(ssh_session, command, function(bytes) {
+      writeBin(bytes, target)
+      transfer$bytes <- transfer$bytes + length(bytes)
+      if (transfer$bytes - transfer$shown >= 1e6) {
+        transfer$shown <- transfer$bytes
+        cat(sprintf("\r  \u23f3 %.0f MB", transfer$bytes / 1e6))
+        flush.console()
+      }
+    })
   }
-  status <- tryCatch(copy_to_file(), error = function(e) {
-    transfer$errors <- c(transfer$errors, charToRaw(conditionMessage(e)))
-    -1L
-  })
+  finished <- tryCatch(copy_to_file(), error = function(e) conditionMessage(e))
   if (transfer$shown > 0) cat("\n")
 
-  if (is.null(status)) stop_interrupted()
-  # After a broken connection there is no exit status, and ssh gives -1
-  if (!identical(status, 0L)) {
-    cause <- trimws(rawToChar(transfer$errors))
-    message(sprintf("\u274c Table %s could not be downloaded: %s", table,
-                    if (nzchar(cause)) cause else "the connection ended early"))
+  if (is.character(finished)) {
+    message(sprintf("\u274c Table %s could not be downloaded: %s", table, finished))
     return(FALSE)
   }
+  if (!finished) stop_interrupted()
   # A full disk cuts the file short without an error
   if (file.size(path) != transfer$bytes) {
     message(sprintf("\u274c Table %s could not be downloaded: only %.0f of %.0f bytes fit into the temporary folder %s",

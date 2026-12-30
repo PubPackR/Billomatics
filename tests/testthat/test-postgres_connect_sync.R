@@ -1,22 +1,44 @@
 # The local sync of postgres_connect(), with SSH and the databases mocked.
 # test-postgres_connect_sync_pg.R runs the same paths against a real PostgreSQL.
 
-# psql's answer to a table's COPY, sent in pieces of a few bytes; stderr and the exit status as given
-mock_table_copy <- function(env, csv, errors = "", status = 0L) {
+# What the server writes to stderr after a command: psql's exit status, and dd's count of the sent bytes
+server_report <- function(output, status = 0) {
+  sprintf("billomatics psql status %d\n0+1 records in\n0+1 records out\n%d bytes (1 kB) copied, 0.1 s, 1 kB/s\n",
+          status, nchar(enc2utf8(output), "bytes"))
+}
+
+# The server's answer to a remote command, sent in pieces of a few bytes; stderr and ssh's status as given.
+# `esc_at` is the piece before which the user presses Esc. As in ssh, the interrupt then waits: ssh asks for
+# one only in a gap of the data, here after every 50 pieces, and then ends early with NULL
+mock_table_copy <- function(env, csv, errors = server_report(csv), status = 0L, esc_at = 0) {
   testthat::skip_if_not_installed("ssh")
   sent <- new.env()
   sent$commands <- character()
+  asks_in_gap <- function() {
+    tryCatch({
+      allowInterrupts(for (i in 1:3000) identity(i))
+      FALSE
+    }, interrupt = function(e) TRUE)
+  }
   local_mocked_bindings(
     ssh_exec_wait = function(session, command, std_out, std_err) {
       sent$commands <- c(sent$commands, command)
       bytes <- charToRaw(enc2utf8(csv))
-      for (piece in split(bytes, ceiling(seq_along(bytes) / 5))) std_out(piece)
-      if (nzchar(errors)) std_err(charToRaw(errors))
+      pieces <- split(bytes, ceiling(seq_along(bytes) / 5))
+      suspendInterrupts({
+        for (i in seq_along(pieces)) {
+          if (i == esc_at) rlang::interrupt()
+          std_out(pieces[[i]])
+          sent$pieces <- i
+          if (i %% 50 == 0 && asks_in_gap()) return(NULL)
+        }
+        if (nzchar(errors)) std_err(charToRaw(errors))
+      })
       status
     },
     .package = "ssh", .env = env
   )
-  function() sent$commands
+  function(what = "commands") sent[[what]]
 }
 
 test_that("a table is downloaded with one COPY into the file, with its names quoted", {
@@ -28,9 +50,10 @@ test_that("a table is downloaded with one COPY into the file, with its names quo
 
   expect_identical(readLines(path, encoding = "UTF-8"), row)
   expect_identical(commands(), paste0(
-    "psql \"service=studyflix\" -X -q -v ON_ERROR_STOP=1 <<'BILLOMATICS_SQL'\n",
+    "{ psql \"service=studyflix\" -X -q -v ON_ERROR_STOP=1 <<'BILLOMATICS_SQL'\n",
     "COPY (SELECT \"_id\", \"Order \"\"ID\"\"\" FROM \"s\".\"Order Items\") ",
-    "TO STDOUT WITH (FORMAT csv, FORCE_QUOTE *, NULL E'\\x01', ENCODING 'UTF8');\nBILLOMATICS_SQL"
+    "TO STDOUT WITH (FORMAT csv, FORCE_QUOTE *, NULL E'\\x01', ENCODING 'UTF8');\nBILLOMATICS_SQL\n",
+    "echo \"billomatics psql status $?\" >&2; } | LC_ALL=C dd bs=65536"
   ))
 })
 
@@ -44,13 +67,17 @@ test_that("every column of a very wide table is downloaded", {
 })
 
 test_that("a download that fails says why", {
-  mock_table_copy(environment(), "\"1\"\n", errors = "ERROR:  permission denied for table t", status = 3L)
+  mock_table_copy(environment(), "", errors = paste0("ERROR:  permission denied for table t\n", server_report("", 3)))
   expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
-                 "s.t could not be downloaded: ERROR:  permission denied for table t")
+                 "s.t could not be downloaded: ERROR:  permission denied for table t\n$")
   expect_false(result)
 
-  # A connection that breaks has no exit status: ssh gives -1
-  mock_table_copy(environment(), "\"1\"\n", status = -1L)
+  mock_table_copy(environment(), "", errors = server_report("", 2))
+  expect_message(download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
+                 "s.t could not be downloaded: psql ended with status 2")
+
+  # A connection that breaks has no exit status, ssh gives -1, and the server's report is missing
+  mock_table_copy(environment(), "\"1\"\n", errors = "", status = -1L)
   expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
                  "s.t could not be downloaded: the connection ended early")
   expect_false(result)
@@ -67,13 +94,73 @@ test_that("Esc during a download is an interrupt, not a failed table", {
   expect_true(is_interrupted(download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session")))
 })
 
+test_that("Esc ends a download also while the data arrives without a gap", {
+  sent <- mock_table_copy(environment(), strrep("\"1234\"\n", 200), esc_at = 20)
+  path <- withr::local_tempfile()
+
+  expect_true(is_interrupted(download_table_via_ssh("s.t", "id", path, "session")))
+  # It is noticed after at most 4 more pieces, and nothing is written from then on
+  expect_lte(file.size(path), 5 * (20 + 4))
+  # ssh hears of it in the next gap, so the rest is not sent
+  expect_identical(sent("pieces"), 50L)
+})
+
+test_that("Esc shortly before the end of the data ends the download, and only that", {
+  # No gap comes any more, so ssh gives the status as after a success
+  mock_table_copy(environment(), strrep("\"1234\"\n", 30), esc_at = 20)
+
+  suspendInterrupts({
+    finished <- receive_from_server("session", "psql", function(bytes) NULL)
+    still_waits <- stop_requested()
+  })
+
+  expect_false(finished)
+  expect_false(still_waits)
+})
+
+test_that("a waiting interrupt is found once, and none is made up", {
+  expect_false(stop_requested())
+  # Within suspendInterrupts(), rlang::interrupt() waits, as Esc does
+  found <- suspendInterrupts({
+    rlang::interrupt()
+    c(stop_requested(), stop_requested())
+  })
+  expect_identical(found, c(TRUE, FALSE))
+})
+
+test_that("a download with a piece missing counts as failed", {
+  # ssh drops a piece when an interrupt ends its callback, and goes on
+  csv <- "\"1\"\n\"2\"\n\"3\"\n"
+  mock_table_copy(environment(), "\"1\"\n\"3\"\n", errors = server_report(csv))
+
+  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
+                 "s.t could not be downloaded: only 8 of 12 bytes arrived")
+  expect_false(result)
+
+  expect_error(run_remote("session", "psql"), "the command on the server failed: only 8 of 12 bytes arrived")
+})
+
+test_that("the exit status and the byte count that a real shell and dd report are read", {
+  bash <- Sys.which("bash")
+  # On Windows, a bash in these folders is the one of WSL, which may have no Linux installed
+  skip_if(bash == "" || grepl("system32|windowsapps", bash, ignore.case = TRUE), "there is no bash")
+  run <- function(command) {
+    result <- run_in_bash(bash, reporting_command(command))
+    c(sent = length(result$stdout), read_server_report(result$stderr))
+  }
+
+  expect_identical(run("true"), list(sent = 0L, status = 0, bytes = 0, cause = ""))
+  expect_identical(run("printf x"), list(sent = 1L, status = 0, bytes = 1, cause = ""))
+  expect_identical(run("cat <<'EOF'\nline\nEOF"), list(sent = 5L, status = 0, bytes = 5, cause = ""))
+  expect_identical(run("head -c 3000000 /dev/zero"), list(sent = 3000000L, status = 0, bytes = 3000000, cause = ""))
+  # The status is the command's own, not that of dd behind it
+  expect_identical(run("echo half; echo 'ERROR:  it failed' >&2; (exit 3)"),
+                   list(sent = 5L, status = 3, bytes = 5, cause = "ERROR:  it failed"))
+})
+
 # ssh's answer to every other remote command
 mock_remote_answer <- function(env, status, errors = "") {
-  testthat::skip_if_not_installed("ssh")
-  local_mocked_bindings(ssh_exec_internal = function(session, command, error) {
-    stopifnot(!error)
-    list(status = status, stdout = raw(), stderr = charToRaw(errors))
-  }, .package = "ssh", .env = env)
+  mock_table_copy(env, "", errors = errors, status = status)
 }
 
 test_that("Esc during any other remote command is an interrupt too", {
@@ -92,11 +179,12 @@ test_that("Esc during any other remote command is an interrupt too", {
 })
 
 test_that("a remote command that fails gives psql's error", {
-  mock_remote_answer(environment(), status = 1L, errors = "ERROR:  permission denied for schema s\n")
-  expect_error(run_remote("session", "psql"), "failed with status 1: ERROR:  permission denied for schema s")
+  mock_remote_answer(environment(), 0L, paste0("ERROR:  permission denied for schema s\n", server_report("", 1)))
+  expect_error(run_remote("session", "psql"),
+               "the command on the server failed: ERROR:  permission denied for schema s$")
 
   mock_remote_answer(environment(), status = -1L)
-  expect_error(run_remote("session", "psql"), "failed with status -1: it gave no cause")
+  expect_error(run_remote("session", "psql"), "the command on the server failed: the connection ended early")
 })
 
 test_that("a file that a full disk cut short counts as a failed download", {
