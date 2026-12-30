@@ -46,7 +46,7 @@ test_that("a table is downloaded with one COPY into the file, with its names quo
   row <- paste0("\"r\u00fc1\",", null_in_table_file)
   commands <- mock_table_copy(environment(), paste0(row, "\n"))
 
-  expect_true(download_table_via_ssh("s.Order Items", c("_id", "Order \"ID\""), path, "session"))
+  download_table_via_ssh("s.Order Items", c("_id", "Order \"ID\""), path, "session")
 
   expect_identical(readLines(path, encoding = "UTF-8"), row)
   expect_identical(commands(), paste0(
@@ -67,24 +67,20 @@ test_that("every column of a very wide table is downloaded", {
 })
 
 test_that("a download that fails says why", {
+  download <- function() download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session")
+
   mock_table_copy(environment(), "", errors = paste0("ERROR:  permission denied for table t\n", server_report("", 3)))
-  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
-                 "s.t could not be downloaded: ERROR:  permission denied for table t\n$")
-  expect_false(result)
+  expect_error(download(), "^the download failed: ERROR:  permission denied for table t$")
 
   mock_table_copy(environment(), "", errors = server_report("", 2))
-  expect_message(download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
-                 "s.t could not be downloaded: psql ended with status 2")
+  expect_error(download(), "psql ended with status 2")
 
   # A connection that breaks has no exit status, ssh gives -1, and the server's report is missing
   mock_table_copy(environment(), "\"1\"\n", errors = "", status = -1L)
-  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
-                 "s.t could not be downloaded: the connection ended early")
-  expect_false(result)
+  expect_error(download(), "the connection ended early")
 
   local_mocked_bindings(ssh_exec_wait = function(...) stop("session is closed"), .package = "ssh")
-  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"), "session is closed")
-  expect_false(result)
+  expect_error(download(), "session is closed")
 })
 
 test_that("Esc during a download is an interrupt, not a failed table", {
@@ -133,10 +129,8 @@ test_that("a download with a piece missing counts as failed", {
   csv <- "\"1\"\n\"2\"\n\"3\"\n"
   mock_table_copy(environment(), "\"1\"\n\"3\"\n", errors = server_report(csv))
 
-  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
-                 "s.t could not be downloaded: only 8 of 12 bytes arrived")
-  expect_false(result)
-
+  expect_error(download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
+               "the download failed: only 8 of 12 bytes arrived")
   expect_error(run_remote("session", "psql"), "the command on the server failed: only 8 of 12 bytes arrived")
 })
 
@@ -191,9 +185,7 @@ test_that("a file that a full disk cut short counts as a failed download", {
   mock_table_copy(environment(), "\"1\"\n")
   local_mocked_bindings(file.size = function(...) 2, .package = "base")
 
-  expect_message(result <- download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"),
-                 "only 2 of 4 bytes fit")
-  expect_false(result)
+  expect_error(download_table_via_ssh("s.t", "id", withr::local_tempfile(), "session"), "only 2 of 4 bytes fit")
 })
 
 # Writes the text as a downloaded file into a mocked table; gives the pieces that were written
@@ -205,7 +197,7 @@ written_pieces <- function(text, columns, chunk_size = 10, env = parent.frame())
     pieces[[length(pieces) + 1]] <<- value
     nrow(value)
   }, .package = "DBI", .env = env)
-  rows <- append_table_file("con", "s", "t", path, columns, chunk_size = chunk_size)
+  rows <- append_table_file("con", path, columns, chunk_size = chunk_size)
   list(rows = rows, pieces = pieces)
 }
 
@@ -220,13 +212,13 @@ test_that("the values of a downloaded file reach the table as they are", {
   expect_identical(do.call(rbind, written$pieces), data.frame("Order ID" = values, check.names = FALSE))
 })
 
-test_that("a downloaded file with a broken row stops with the table's name", {
-  expect_error(written_pieces("\"1\",\"a\"\n\"2\"\n", c("id", "v")), "Table s.t could not be written, 0 rows were")
+test_that("a downloaded file with a broken row is not written", {
+  expect_error(written_pieces("\"1\",\"a\"\n\"2\"\n", c("id", "v")), "does not have one value per column")
 })
 
 test_that("a table is created with the types production has", {
   sql <- generate_pg_create_table_simple(
-    DBI::ANSI(), schema = "s", table_name = "Order Items", id_col = "id",
+    DBI::ANSI(), schema = "s", table_name = "Order Items",
     data_types = data.frame(column_name = c("id", "Order ID", "amount", "tags", "doubled"),
                             data_type = c("integer", "character varying(10)", "numeric(12,2)", "text[]", "numeric")),
     generated_cols = data.frame(column_name = "doubled", generation_expression = "(amount * 2)")
@@ -234,7 +226,7 @@ test_that("a table is created with the types production has", {
 
   expect_identical(as.character(sql), paste(
     "CREATE TABLE \"s\".\"Order Items\" (",
-    "  \"id\" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,",
+    "  \"id\" integer,",
     "  \"Order ID\" character varying(10),",
     "  \"amount\" numeric(12,2),",
     "  \"tags\" text[],",
@@ -264,13 +256,10 @@ mock_pull <- function(env, downloads = TRUE) {
     },
     download_table_via_ssh = function(table, columns, path, ssh_session) {
       calls$columns <- columns
-      downloads
+      if (!downloads) stop("the download failed: no space")
     },
-    record_local_copy = function(...) calls$steps <- c(calls$steps, "record"),
     write_table_with_metadata = function(schema, table_name, ...) {
       calls$written <- c(calls$written, paste0(schema, ".", table_name))
-      calls$steps <- c(calls$steps, "write")
-      NULL
     },
     .env = env
   )
@@ -289,25 +278,23 @@ test_that("pulling a table runs in a session that is not interactive", {
   expect_identical(calls$written, "s.t")
   # PostgreSQL calculates a generated column itself
   expect_identical(calls$columns, "id")
-  # Only a table with all its rows is recorded as copied, so the next call downloads an interrupted one again
-  expect_identical(calls$steps, c("write", "record"))
 })
 
 test_that("a table that fails to download stops the pull and keeps the passphrase", {
   calls <- mock_pull(environment(), downloads = FALSE)
 
-  failure <- expect_error(
+  expect_message(failure <- expect_error(
     postgres_pull_production_tables("s.t", local_con = "con", load_functions_to_db = FALSE),
-    class = "billomatics_table_download_failed"
-  )
+    class = "billomatics_table_failed"
+  ), "s.t could not be synced: the download failed: no space")
 
   expect_identical(failure$table, "s.t")
   expect_identical(failure$passphrase, "passphrase")
-  expect_null(calls$steps)
+  expect_identical(calls$written, character())
 })
 
 # postgres_connect() in interactive mode on a local connection, with the pull mocked
-mock_sync <- function(env, database = "studyflix_local", tables_to_pull = character(),
+mock_sync <- function(env, database = "studyflix_local", tables_to_pull = character(), has_lock = TRUE,
                       pull = function(table, ...) list(passphrase = "passphrase")) {
   testthat::skip_if_not_installed("ssh")
   seen <- new.env()
@@ -330,7 +317,9 @@ mock_sync <- function(env, database = "studyflix_local", tables_to_pull = charac
     },
     postgres_restart_identities = function(...) NULL,
     create_local_copy_records = function(...) NULL,
+    drop_new_table = function(...) NULL,
     try_sync_lock = function(...) TRUE,
+    has_sync_lock = function(...) has_lock,
     has_dropped_views = function(...) FALSE,
     set_lock_timeout = function(...) NULL,
     .env = env
@@ -376,20 +365,29 @@ test_that("a table checked to be up to date still gets foreign keys from a pulle
 test_that("postgres_connect() loads the other tables and then names the one that failed", {
   seen <- mock_sync(environment(), tables_to_pull = c("s.a", "s.b"), pull = function(table) {
     if (table == "s.a") {
-      rlang::abort("failed", class = "billomatics_table_download_failed", table = table, passphrase = "kept")
+      rlang::abort("failed", class = "billomatics_table_failed", table = table, passphrase = "kept")
     }
     list(passphrase = "kept")
   })
 
-  expect_error(sync(needed_tables = c("s.a", "s.b")), "1 table\\(s\\) could not be downloaded: s\\.a\\.")
+  expect_error(sync(needed_tables = c("s.a", "s.b")), "1 table\\(s\\) could not be synced: s\\.a\\.")
   expect_identical(seen$pulls$s.b$preset_ssh_key, "kept")
   expect_identical(seen$pulls$s.b$available_tables, character())
+})
+
+test_that("a table that fails ends the call when the local connection, and the lock with it, is lost", {
+  seen <- mock_sync(environment(), tables_to_pull = c("s.a", "s.b"), has_lock = FALSE, pull = function(table) {
+    rlang::abort("failed", class = "billomatics_table_failed", table = table, passphrase = "kept")
+  })
+
+  expect_error(sync(needed_tables = c("s.a", "s.b")), "The connection to the local database was lost")
+  expect_named(seen$pulls, "s.a")
 })
 
 test_that("a table that only a view reads can fail without stopping the call", {
   seen <- mock_sync(environment(), tables_to_pull = c("s.under_v", "s.b"), pull = function(table) {
     if (table == "s.under_v") {
-      rlang::abort("failed", class = "billomatics_table_download_failed", table = table, passphrase = "kept")
+      rlang::abort("failed", class = "billomatics_table_failed", table = table, passphrase = "kept")
     }
     list(passphrase = "kept")
   })
@@ -446,7 +444,7 @@ mock_dropped_views <- function(env, definitions) {
 test_that("a needed view that its local definition cannot bring back is taken from production", {
   seen <- mock_sync(environment(), tables_to_pull = "s.t", pull = function(table) {
     if (table == "s.only_local") {
-      rlang::abort("failed", class = "billomatics_table_download_failed", table = table, passphrase = "passphrase")
+      rlang::abort("failed", class = "billomatics_table_failed", table = table, passphrase = "passphrase")
     }
     list(passphrase = "passphrase",
          view_sql = if (table == "s.needed") "CREATE OR REPLACE VIEW \"s\".\"needed\" AS SELECT 2")

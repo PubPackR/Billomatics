@@ -92,6 +92,9 @@ updating:
 \item Tables are only updated if max(updated_at) differs or row count has changed
 }
 \item Missing or outdated tables will be automatically synchronized from the production environment.
+\item A table is only replaced once all its rows are here. When it cannot be downloaded or written, the older local
+copy and the views on it stay as they were, the other tables are still synced, and the error at the end names
+every table that failed. For a moment, both copies need disk space.
 \item Replacing a table drops the local views that read it; they are created again at the end. A view whose local
 definition no longer fits gets production's one. The definition of a view that cannot be created again is
 kept in the local table \code{billomatics_sync.dropped_views}, and the next call tries it once more. While
