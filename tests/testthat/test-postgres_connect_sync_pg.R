@@ -407,6 +407,31 @@ test_that("a constraint that does not fit is left out with a message, and the re
   expect_identical(indexes, c("idx_code", "pk_t"))
 })
 
+test_that("when one column does not fit its NOT NULL, the others keep theirs, and the identity column stays", {
+  db <- local_test_schema()
+  local_remote_psql()
+  DBI::dbExecute(db$con, glue::glue(
+    "CREATE TABLE {db$schema}.t (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, a text NOT NULL, b text NOT NULL)"
+  ))
+  metadata <- get_table_metadata(paste0(db$schema, ".t"), "session")
+  # Production has dropped the rule for a in the meantime
+  data <- data.frame(id = 1:2, a = c("x", NA), b = "y")
+
+  messages <- testthat::capture_messages(
+    write_table_with_metadata(db$con, db$schema, "t", local_table_file(data), names(data), metadata, character())
+  )
+
+  expect_length(messages, 1)
+  expect_match(messages, "t: NOT NULL for the column a could not be added: ")
+  columns <- DBI::dbGetQuery(db$con, sprintf(
+    "SELECT attname, attnotnull FROM pg_attribute WHERE attrelid = '%s.t'::regclass AND attnum > 0 ORDER BY attnum",
+    db$schema
+  ))
+  expect_identical(columns, data.frame(attname = c("id", "a", "b"), attnotnull = c(TRUE, FALSE, TRUE)))
+  id <- DBI::dbGetQuery(db$con, sprintf("INSERT INTO %s.t (b) VALUES ('z') RETURNING id::int", db$schema))$id
+  expect_identical(id, 3L)
+})
+
 test_that("a foreign key that does not fit is left out with a message, and one to a table not loaded without", {
   db <- local_test_schema()
   # The parent lacks the row that the child has got in the meantime
@@ -440,8 +465,8 @@ test_that("the columns and rules of a table are read with one command", {
 
   expect_length(commands(), 2)
   expect_identical(metadata$data_types, data.frame(column_name = c("it's", "b"), data_type = "integer"))
-  expect_identical(metadata$rules$name,
-                   c("NOT NULL for it's", "the primary key it_pkey", "the default of the column b"))
+  expect_identical(metadata$rules$name, c("NOT NULL for all columns", "NOT NULL for the column it's",
+                                          "the primary key it_pkey", "the default of the column b"))
   expect_identical(vapply(missing, nrow, 0L), c(data_types = 0L, generated_columns = 0L, rules = 0L))
 })
 
