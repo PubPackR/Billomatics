@@ -125,7 +125,8 @@ postgres_connect <- function(postgres_keys = NULL,
         stop("Bitte entweder eine bestehende Connection \u00fcbergeben ",
              "oder die Keys f\u00fcr eine neue Postgres-Verbindung.")
       }
-      con <- postgres_connect_intern_function(postgres_keys = postgres_keys, force_interactive = force_interactive)
+      con <- postgres_connect_intern_function(postgres_keys = postgres_keys, ssl_cert_path = ssl_cert_path,
+                                              force_interactive = force_interactive)
       return(con)
     }
     message("\u2139\ufe0f Server-Modus erkannt und bestehende Connection \u00fcbergeben. Gebe diese zur\u00fcck.")
@@ -685,7 +686,7 @@ copy_production_table <- function(table, local_con, ssh_session, available_table
 
     message(sprintf("\U0001f4e5 %s", table))
     metadata <- get_table_metadata(table, ssh_session)
-    missing_on_production <- !is.null(metadata) && nrow(metadata$data_types) == 0
+    missing_on_production <- nrow(metadata$data_types) == 0
     if (missing_on_production) {
       if (keep_local_only && DBI::dbExistsTable(local_con, DBI::Id(schema = schema, table = table_name))) {
         message(sprintf("\u2139\ufe0f Table %s does not exist on production; the local table is kept.", table))
@@ -700,7 +701,6 @@ copy_production_table <- function(table, local_con, ssh_session, available_table
     on.exit(unlink(table_file), add = TRUE)
     # PostgreSQL calculates the generated columns itself and accepts no values for them
     columns <- setdiff(metadata$data_types$column_name, metadata$generated_columns$column_name)
-    if (is.null(metadata)) stop("its columns could not be read.")
     download_table_via_ssh(table, columns, table_file, ssh_session)
 
     DBI::dbExecute(local_con, "SET client_min_messages TO WARNING;")
@@ -1268,10 +1268,9 @@ write_table_with_metadata <- function(con, schema, table_name, table_file, file_
 
 #' Give a local table the keys, indexes and the rest that it has on production
 #'
-#' Foreign keys to tables of this run, identity column and primary key, unique constraints, NOT NULL, defaults,
-#' indexes, comments, check constraints and triggers. The sequences continue after the highest value.
+#' Runs production's definitions in the order of `metadata$rules`. The sequences continue after the highest value.
 #'
-#' @param con Local DBI connection with an open transaction. One of these that does not fit the rows or the local
+#' @param con Local DBI connection with an open transaction. A rule that does not fit the rows or the local
 #'   database is left out, and the transaction goes on without it.
 #' @param schema,table_name The local table, with all its rows.
 #' @param metadata,available_tables,verbose As for `write_table_with_metadata()`.
@@ -1281,7 +1280,6 @@ write_table_with_metadata <- function(con, schema, table_name, table_file, file_
 #' @noRd
 add_table_properties <- function(con, schema, table_name, metadata, available_tables, verbose = FALSE) {
   # ---- start ---- #
-  meta <- metadata
   notes <- new.env()
   notes$text <- character()
   note <- function(...) notes$text <- c(notes$text, sprintf(...))
@@ -1291,14 +1289,20 @@ add_table_properties <- function(con, schema, table_name, metadata, available_ta
   # for an index and internal_error for a temporary file. By default, the local user is a superuser and lacks no right.
   # When a parallel worker cannot start, only the text tells it from a sequence in another schema, which does not
   # fit. It is English or German, as for is_lock_timeout(); both have the word "parallel".
-  # as.character(), because dbQuoteString() does not quote what glue_sql() has made
-  add <- function(what, sql, tell = TRUE) {
+  # An index can find its name in use by another local table, for example when production has renamed that one.
+  # PostgreSQL then chooses a name.
+  add <- function(sql, sql_without_name = sql) {
     DBI::dbExecute(con, paste0("DO $billomatics$
       DECLARE
         detail text;
       BEGIN
         PERFORM set_config('billomatics.left_out', '', true);
-        EXECUTE ", DBI::dbQuoteString(con, as.character(sql)), ";
+        BEGIN
+          EXECUTE ", DBI::dbQuoteString(con, sql), ";
+        EXCEPTION
+          WHEN duplicate_table THEN
+            EXECUTE ", DBI::dbQuoteString(con, sql_without_name), ";
+        END;
       EXCEPTION
         WHEN lock_not_available OR transaction_rollback OR insufficient_resources OR operator_intervention
             OR system_error OR insufficient_privilege OR internal_error THEN
@@ -1310,139 +1314,32 @@ add_table_properties <- function(con, schema, table_name, metadata, available_ta
           GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
           PERFORM set_config('billomatics.left_out', concat_ws(': ', SQLERRM, nullif(detail, '')), true);
       END $billomatics$"))
-    error <- DBI::dbGetQuery(con, "SELECT current_setting('billomatics.left_out') AS error")$error
-    if (tell && nzchar(error)) {
-      note("\u26a0 Table %s.%s: %s could not be added: %s", schema, table_name, what, error)
-    }
-    !nzchar(error)
+    DBI::dbGetQuery(con, "SELECT current_setting('billomatics.left_out') AS error")$error
   }
-  schema_quoted <- DBI::dbQuoteIdentifier(con, schema)
-  table_name_quoted <- DBI::dbQuoteIdentifier(con, table_name)
-  table_quoted <- paste0(schema_quoted, ".", table_name_quoted)
-
-  # FOREIGN KEYS
-  # They come first: they need the other table too, and when another program holds that one up, everything here
-  # starts anew
-  for (i in seq_len(NROW(meta$foreign_keys))) {
-    fk <- meta$foreign_keys[i, ]
-    # Nur anwenden, wenn die referenzierte Tabelle in diesem Run bereits geladen wurde
-    # (veraltete lokale Tabellen können FK-Violations verursachen)
-    if (!paste0(fk$referenced_schema, ".", fk$referenced_table) %in% available_tables) {
-      if (verbose) {
-        note("\u26a0 Foreign key skipped: %1$s \u2192 %2$s. Load %2$s before %1$s.", table_name, fk$referenced_table)
+  table <- paste0(schema, ".", table_name)
+  all_not_null <- FALSE
+  for (i in seq_len(NROW(metadata$rules))) {
+    rule <- metadata$rules[i, ]
+    is_foreign_key <- rule$kind %in% c("foreign key", "foreign key to it")
+    # A local table that this run has not loaded can lack rows that the key needs
+    if (is_foreign_key && !rule$detail %in% c(table, available_tables)) {
+      if (verbose && rule$kind == "foreign key") {
+        note("\u26a0 Table %s: %s is left out unless this call also loads %s.", table, rule$name, rule$detail)
       }
       next
     }
-    constraint_name <- glue::glue("fk_{table_name}_{fk$constraint_column}")
-    added <- add(paste("the foreign key", constraint_name), glue::glue("
-      ALTER TABLE {table_quoted}
-        ADD CONSTRAINT {DBI::dbQuoteIdentifier(con, constraint_name)}
-        FOREIGN KEY ({DBI::dbQuoteIdentifier(con, fk$constraint_column)})
-        REFERENCES {DBI::dbQuoteIdentifier(con, fk$referenced_schema)}.{
-          DBI::dbQuoteIdentifier(con, fk$referenced_table)
-        } ({DBI::dbQuoteIdentifier(con, fk$referenced_column)})
-        {if (fk$update_rule != 'NO ACTION') glue::glue('ON UPDATE {fk$update_rule}') else ''}
-        {if (fk$delete_rule != 'NO ACTION') glue::glue('ON DELETE {fk$delete_rule}') else ''};
-    "), tell = verbose)
-    if (added && verbose) note("\u2714 FOREIGN KEY added: %s \u2192 %s", table_name, fk$referenced_table)
-  }
-
-  # IDENTITY and PRIMARY KEY
-  # Hinweis: Der Fall "Identity-PK + zusaetzliche natuerliche PK-Spalten" (zusammengesetzter
-  # PK inkl. Identity) wird bewusst nicht behandelt und kommt im Schema-Standard nicht vor.
-  if (NROW(meta$identity_keys) > 0) {
-    identity_column <- meta$identity_keys$column_name[1]
-    # BY DEFAULT: the column accepts the ids from production in a later upsert too
-    added <- add("the identity column", sprintf(
-      "ALTER TABLE %1$s ALTER COLUMN %2$s SET NOT NULL, ALTER COLUMN %2$s ADD GENERATED BY DEFAULT AS IDENTITY,
-        ADD PRIMARY KEY (%2$s)", table_quoted, DBI::dbQuoteIdentifier(con, identity_column)
-    ))
-    if (added) set_identity_sequence(con, schema, table_name, identity_column)
-  } else if (NROW(meta$primary_keys) > 0) {
-    # PK-Spaltennamen (ggf. mehrspaltig) in Metadaten-Reihenfolge
-    pk_cols <- paste(DBI::dbQuoteIdentifier(con, meta$primary_keys$column_name), collapse = ", ")
-    add("the primary key", sprintf("ALTER TABLE %s ADD PRIMARY KEY (%s)", table_quoted, pk_cols))
-  }
-
-  # UNIQUE CONSTRAINTS
-  for (constraint_name in unique(meta$unique_constraints$constraint_name)) {
-    unique_columns <- meta$unique_constraints$column_name[meta$unique_constraints$constraint_name == constraint_name]
-    add(paste("the unique constraint", constraint_name), sprintf(
-      "ALTER TABLE %s ADD CONSTRAINT %s UNIQUE (%s)", table_quoted, DBI::dbQuoteIdentifier(con, constraint_name),
-      paste(DBI::dbQuoteIdentifier(con, unique_columns), collapse = ", ")
-    ))
-  }
-
-  # NOT NULL
-  for (col in meta$not_null_columns$column[-1]) { # Entfernen des ersten Elements, falls nötig
-    add(paste("NOT NULL for the column", col), sprintf(
-      "ALTER TABLE %s ALTER COLUMN %s SET NOT NULL", table_quoted, DBI::dbQuoteIdentifier(con, as.character(col))
-    ))
-  }
-
-  # DEFAULT VALUES
-  for (i in seq_len(NROW(meta$default_values))) {
-    col <- meta$default_values$column_name[i]
-    default <- meta$default_values$column_default[i]
-    col_quoted <- DBI::dbQuoteIdentifier(con, col)
-
-    if (grepl("^nextval\\(", default)) {
-      sequence_name <- gsub("'", "", sub("^nextval\\((.*)::regclass\\)$", "\\1", default))
-      # The sequence belongs to the column whose default it is
-      add(paste("the sequence", sequence_name), sprintf(
-        "CREATE SEQUENCE IF NOT EXISTS %s OWNED BY %s.%s", sequence_name, table_quoted, col_quoted
-      ))
-      # It continues after the highest value of its column; for an empty column, it starts at 1
-      add(paste("the next value of the sequence", sequence_name), sprintf(
-        "SELECT setval(%1$s, COALESCE(MAX(%2$s), 1), MAX(%2$s) IS NOT NULL) FROM %3$s",
-        DBI::dbQuoteString(con, sequence_name), col_quoted, table_quoted
-      ))
+    if (rule$kind == "not null" && all_not_null) next
+    error <- add(rule$definition, if (rule$kind == "index") rule$detail else rule$definition)
+    added <- !nzchar(error)
+    if (rule$kind == "all not null") {
+      # When a column does not fit, the rules that follow set one column at a time, and only its own is left out
+      all_not_null <- added
+      next
     }
-    add(paste("the default of the column", col), sprintf(
-      "ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s", table_quoted, col_quoted, default
-    ))
+    if (!added) note("\u26a0 Table %s: %s could not be added: %s", table, rule$name, error)
+    if (added && rule$kind == "identity") set_identity_sequence(con, schema, table_name, rule$detail)
+    if (added && is_foreign_key && verbose) note("\u2714 Table %s: %s was added.", table, rule$name)
   }
-
-  # INDEXES
-  # UNIQUE Indexes überspringen, da diese bereits über UNIQUE CONSTRAINTS erstellt wurden
-  for (index_sql in grep("UNIQUE", meta$indexes$indexdef, value = TRUE, invert = TRUE)) {
-    add(sprintf("an index (%s)", index_sql), index_sql)
-  }
-
-  # COMMENTS
-  if (NROW(meta$table_comment) > 1) {
-    add("the table's comment", glue::glue_sql(
-      "COMMENT ON TABLE {schema_quoted}.{table_name_quoted} IS {comment};",
-      comment = meta$table_comment[[1]][2], .con = con
-    ))
-  }
-  for (i in seq_len(NROW(meta$column_comments))) {
-    col <- meta$column_comments$column_name[i]
-    # Schutz gegen defektes Parsing (z.B. bei '|' oder '\n' in Kommentartext):
-    # gueltige PG-Spaltennamen enthalten kein '|' und keinen Whitespace
-    if (is.na(col) || !nzchar(col) || grepl("[|[:space:]]", col)) next
-    comment <- meta$column_comments$column_comment[i]
-    if (is.na(comment)) next
-    add(paste("the comment of the column", col), glue::glue_sql(
-      "COMMENT ON COLUMN {schema_quoted}.{table_name_quoted}.{`col`} IS {comment};", .con = con
-    ))
-  }
-
-  # CHECK CONSTRAINTS
-  for (i in seq_len(NROW(meta$check_constraints))) {
-    constraint_name <- meta$check_constraints$constraint_name[i]
-    condition <- meta$check_constraints$check_condition[i]
-    add(paste("the check", constraint_name), glue::glue_sql(
-      "ALTER TABLE {schema_quoted}.{table_name_quoted} ADD CONSTRAINT {`constraint_name`} CHECK ({condition});",
-      .con = con
-    ))
-  }
-
-  # TRIGGERS
-  for (i in seq_len(NROW(meta$triggers))) {
-    add(paste("the trigger", meta$triggers$trigger_name[i]), meta$triggers$trigger_definition[i])
-  }
-
   notes$text
 }
 
@@ -2166,11 +2063,11 @@ sync_schemas_to_local <- function(con, ssh_session, verbose = FALSE) {
   # other schema would then fail to load for want of their schema.
   schema_query <- paste0(
     "SELECT nspname AS schema_name FROM pg_catalog.pg_namespace ",
-    "WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg_%' ORDER BY nspname;"
+    "WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg_%' ORDER BY nspname"
   )
 
   schemas_df <- tryCatch({
-    execute_psql_query(schema_query, ssh_session)
+    query_production(schema_query, ssh_session)
   }, error = function(e) {
     if (verbose) message(sprintf("\u26a0\ufe0f Schema-Abgleich fehlgeschlagen: %s", e$message))
     NULL
@@ -2204,47 +2101,6 @@ sync_schemas_to_local <- function(con, ssh_session, verbose = FALSE) {
   invisible(NULL)
 }
 
-#' Parse psql's unaligned output into a data frame
-#'
-#' @param text_output psql output with `|` between fields and the header on the first line.
-#' @return A data frame of character columns named after the header. A row with a different
-#'   number of fields is dropped; no header gives an empty data frame.
-#' @noRd
-parse_pg_meta <- function(text_output) {
-  lines <- unlist(strsplit(text_output, "\n"))
-  lines <- lines[!grepl("^\\(\\d+ rows?\\)", lines)]         # remove row count
-  lines <- lines[!grepl("^[-+]+$", lines)]                    # remove divider line (single + multi column)
-  lines <- trimws(lines)
-  lines <- lines[nzchar(lines)]                              # remove empty lines
-
-  if (length(lines) < 2) return(data.frame())                # no header or data
-
-  header_line <- lines[1]
-  data_lines <- lines[-1]
-
-  header <- trimws(unlist(strsplit(header_line, "\\|")))
-
-  if (length(data_lines) == 0) {
-    # return empty data.frame with column names
-    return(as.data.frame(setNames(replicate(length(header), character(0), simplify = FALSE), header)))
-  }
-
-  # Split jede Zeile selbst — Zeilen mit falscher Feldzahl (z.B. durch '|' oder
-  # Newlines in Daten) werden uebersprungen statt einen harten Abbruch zu werfen.
-  parsed <- strsplit(data_lines, "|", fixed = TRUE)
-  valid <- lengths(parsed) == length(header)
-  parsed <- parsed[valid]
-
-  if (length(parsed) == 0) {
-    return(as.data.frame(setNames(replicate(length(header), character(0), simplify = FALSE), header)))
-  }
-
-  df <- as.data.frame(do.call(rbind, parsed), stringsAsFactors = FALSE)
-  names(df) <- header
-  df[] <- lapply(df, trimws)
-  return(df)
-}
-
 #' Run a COPY ... TO STDOUT query for functions on the production database
 #'
 #' @param query The SQL, passed to psql in a here-document.
@@ -2268,26 +2124,6 @@ execute_functions_query <- function(query, ssh_session) {
 }
 
 
-#' Run a query on the production database and parse its result
-#'
-#' @param query The SQL; it is passed inside `-c "..."`, so it holds no double quote.
-#' @param ssh_session An open SSH session (the session object, not the list).
-#' @return The data frame from `parse_pg_meta()`.
-#' @noRd
-execute_psql_query <- function(query, ssh_session) {
-  # Build the psql command; the connection comes from the pg service
-  psql_command <- remote_psql(sprintf("-A -F '|' -P footer=off -c \"%s\"", query))
-
-  # Execute the query over SSH
-  result <- run_remote(ssh_session, psql_command)
-
-  # Return the result as a character string
-  data_result <- rawToChar(result$stdout)
-
-  result <- parse_pg_meta(data_result)
-  return(result)
-}
-
 #' Run a query on the production database and read its result exactly
 #'
 #' The result comes as CSV, so names and values with `|`, blanks at the ends or line breaks stay as they are.
@@ -2306,277 +2142,133 @@ query_production <- function(query, ssh_session) {
                                 na = character(), trim_ws = FALSE, progress = FALSE))
 }
 
-#' The metadata of a production table
+#' The columns and rules of a production table
 #'
 #' @param table Fully qualified table name, `"schema.table"`.
 #' @param ssh_session An open SSH session (the session object, not the list).
-#' @return A list of data frames: data_types, primary_keys, identity_keys, foreign_keys,
-#'   unique_constraints, not_null_columns, check_constraints, default_values, generated_columns,
-#'   indexes, table_comment, triggers and column_comments. `NULL`, with a message, when a query fails.
+#' @return A list of data frames; all are empty when the table does not exist.
+#'   * data_types: column_name and data_type, with length and precision, e.g. `numeric(12,2)` or `text[]`
+#'   * generated_columns: column_name and generation_expression
+#'   * rules: everything else, in the order in which it can be created; see `table_metadata_query()`
 #' @noRd
 get_table_metadata <- function(table, ssh_session) {
-
-  split <- strsplit(table, "\\.")[[1]]
-  schema <- split[1]
-  table_name <- split[2]
-
-  # Error Handling
-  tryCatch({
-    # The columns with their exact types, e.g. numeric(12,2) or text[]. From pg_catalog, because
-    # information_schema leaves out a type's length and precision and has no materialized views.
-    data_type_query <- sprintf("
-      SELECT a.attname AS column_name,
-             pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type
-      FROM pg_catalog.pg_attribute a
-      JOIN pg_catalog.pg_class c ON a.attrelid = c.oid
-      JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
-      WHERE c.relname = '%s'
-        AND n.nspname = '%s'
-        AND a.attnum > 0
-        AND NOT a.attisdropped
-      ORDER BY a.attnum", table_name, schema)
-    data_types <- query_production(data_type_query, ssh_session)
-
-    # Primary keys, foreign keys and unique constraints come from pg_catalog.
-    # information_schema shows them only on tables where the role holds a
-    # privilege other than SELECT, so the read-only sync role would get none
-    # (checked 21.10.2026: 0 of raw's 126 primary keys).
-
-    # Abfrage nur für Primary Keys (über constraint_type, nicht Namenskonvention)
-    pk_query <- sprintf("
-      SELECT a.attname AS column_name
-      FROM pg_catalog.pg_constraint con
-      JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
-      JOIN pg_catalog.pg_namespace nsp ON nsp.oid = rel.relnamespace
-      CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
-      JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
-      WHERE con.contype = 'p'
-        AND rel.relname = '%s'
-        AND nsp.nspname = '%s'
-      ORDER BY k.ord;", table_name, schema)
-    primary_keys <- execute_psql_query(pk_query, ssh_session)
-
-    # Abfrage nur für Identities
-    identity_query <- sprintf("
-    SELECT
-      column_name,
-      identity_generation
-    FROM information_schema.columns
-    WHERE table_schema = '%s'
-      AND table_name = '%s'
-      AND identity_generation IS NOT NULL;", schema, table_name)
-    identity_keys <- execute_psql_query(identity_query, ssh_session)
-
-    # Foreign Keys
-    # One row per column pair: unnest(conkey, confkey) pairs each referencing
-    # column with its referenced column, in key order.
-    fk_query <- sprintf(
-      "
-SELECT
-    con.conname AS constraint_name,
-    nsp.nspname AS constraint_schema,
-    rel.relname AS constraint_table,
-    a.attname AS constraint_column,
-    fnsp.nspname AS referenced_schema,
-    frel.relname AS referenced_table,
-    fa.attname AS referenced_column,
-    CASE con.confupdtype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE'
-                         WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END AS update_rule,
-    CASE con.confdeltype WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE'
-                         WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END AS delete_rule
-FROM
-    pg_catalog.pg_constraint con
-JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
-JOIN pg_catalog.pg_namespace nsp ON nsp.oid = rel.relnamespace
-JOIN pg_catalog.pg_class frel ON frel.oid = con.confrelid
-JOIN pg_catalog.pg_namespace fnsp ON fnsp.oid = frel.relnamespace
-CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(attnum, fattnum, ord)
-JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
-JOIN pg_catalog.pg_attribute fa ON fa.attrelid = con.confrelid AND fa.attnum = k.fattnum
-WHERE
-    con.contype = 'f'
-    AND rel.relname = '%s'
-    AND nsp.nspname = '%s'
-ORDER BY con.conname, k.ord;
-      ",
-      table_name,
-      schema
-    )
-    foreign_keys <- execute_psql_query(fk_query, ssh_session)
-
-
-    # Unique Constraints
-    unique_query <- sprintf("
-  SELECT
-    con.conname AS constraint_name,
-    a.attname AS column_name
-  FROM
-    pg_catalog.pg_constraint con
-  JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
-  JOIN pg_catalog.pg_namespace nsp ON nsp.oid = rel.relnamespace
-  CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
-  JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
-  WHERE
-    nsp.nspname = '%s' AND
-    rel.relname = '%s' AND
-    con.contype = 'u'
-  ORDER BY
-    con.conname, k.ord;
-", schema, table_name)
-    unique_constraints <- execute_psql_query(unique_query, ssh_session)
-
-    # Not Null Constraints
-    not_null_query <- sprintf("
-      SELECT column_name
-      FROM information_schema.columns
-      WHERE table_name = '%s' AND table_schema = '%s' AND is_nullable = 'NO';", table_name, schema)
-    not_null_columns <- execute_psql_query(not_null_query, ssh_session)
-
-    # Check Constraints
-    check_query <- sprintf("
-      SELECT
-        con.conname AS constraint_name,
-        pg_get_expr(con.conbin, con.conrelid) AS check_condition
-      FROM
-        pg_constraint con
-        JOIN pg_class rel ON rel.oid = con.conrelid
-        JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
-      WHERE
-        con.contype = 'c'
-        AND rel.relname = '%s'
-        AND nsp.nspname = '%s';
-    ", table_name, schema)
-    check_constraints <- execute_psql_query(check_query, ssh_session)
-
-    # Default Values (normale defaults, OHNE GENERATED COLUMNS)
-    # GENERATED COLUMNS werden separat behandelt weil generation_expression mehrzeilig ist
-    default_query <- sprintf("
-      SELECT column_name, column_default
-      FROM information_schema.columns
-      WHERE table_name = '%s' AND table_schema = '%s'
-        AND column_default IS NOT NULL
-        AND (is_generated IS NULL OR is_generated = 'NEVER');", table_name, schema)
-    default_values <- execute_psql_query(default_query, ssh_session)
-
-    # Generated Columns separat holen (mit CSV wegen mehrzeiligen Expressions)
-    gen_col_cmd <- remote_psql(sprintf(
-      paste0(
-        '-c \"\\\\copy (SELECT column_name, generation_expression FROM information_schema.columns ',
-        "WHERE table_name = '%s' AND table_schema = '%s' AND is_generated = 'ALWAYS') ",
-        'TO STDOUT WITH CSV HEADER\"'
-      ),
-      table_name, schema
-    ))
-    result <- run_remote(ssh_session, gen_col_cmd)
-    gen_csv <- rawToChar(result$stdout)
-    generated_columns <- if (nchar(trimws(gen_csv)) > 0 && grepl("column_name", gen_csv)) {
-      read.csv(text = gen_csv, stringsAsFactors = FALSE)
-    } else {
-      data.frame(column_name = character(), generation_expression = character(), stringsAsFactors = FALSE)
-    }
-
-    # Indexes
-    index_query <- sprintf("
-      SELECT indexname, indexdef
-      FROM pg_indexes
-      WHERE tablename = '%s' AND schemaname = '%s';", table_name, schema)
-    indexes <- execute_psql_query(index_query, ssh_session)
-
-    # Table Comments
-    table_comment_query <- sprintf("
-      SELECT obj_description(oid)
-      FROM pg_class
-      WHERE relname = '%s';", table_name)
-    table_comment <- execute_psql_query(table_comment_query, ssh_session)
-
-    # Get all triggers for a given table
-    trigger_query <- sprintf("
-      SELECT
-        tg.tgname AS trigger_name,
-        pg_get_triggerdef(tg.oid, true) AS trigger_definition,
-        c.relname AS table_name,
-        s.nspname AS schema_name
-      FROM pg_trigger tg
-      JOIN pg_class c ON tg.tgrelid = c.oid
-      JOIN pg_namespace s ON c.relnamespace = s.oid
-      WHERE s.nspname = '%s'
-        AND c.relname = '%s'
-        AND NOT tg.tgisinternal;", schema, table_name)
-
-    trigger_info <- execute_psql_query(trigger_query, ssh_session)
-
-    # Column Comments
-    column_comment_query <- sprintf("
-      SELECT
-      a.attname AS column_name,
-      d.description AS column_comment
-      FROM
-      pg_catalog.pg_attribute a
-      JOIN
-      pg_catalog.pg_class c ON a.attrelid = c.oid
-      JOIN
-      pg_catalog.pg_namespace n ON c.relnamespace = n.oid
-      LEFT JOIN
-      pg_catalog.pg_description d ON d.objoid = a.attrelid AND d.objsubid = a.attnum
-      WHERE
-      c.relname = '%s'
-      AND n.nspname = '%s'
-      AND a.attnum > 0
-      AND NOT a.attisdropped;", table_name, schema)
-    column_comments <- execute_psql_query(column_comment_query, ssh_session)
-
-    # Combine all information into a list for easy access
-    return(list(
-      data_types = data_types,
-      primary_keys = primary_keys,
-      identity_keys = identity_keys,
-      foreign_keys = foreign_keys,
-      unique_constraints = unique_constraints,
-      not_null_columns = not_null_columns,
-      check_constraints = check_constraints,
-      default_values = default_values,
-      generated_columns = generated_columns,
-      indexes = indexes,
-      table_comment = table_comment,
-      triggers = trigger_info,
-      column_comments = column_comments
-    ))
-
-  }, error = function(e) {
-    message("Fehler bei der Abfrage: ", e$message)
-    return(NULL)
-  })
+  # ---- start ---- #
+  answer <- query_production(table_metadata_query(table), ssh_session)
+  columns <- answer[answer$kind == "column", ]
+  generated <- columns[nzchar(columns$detail), ]
+  list(
+    data_types = data.frame(column_name = columns$name, data_type = columns$definition),
+    generated_columns = data.frame(column_name = generated$name, generation_expression = generated$detail),
+    rules = answer[answer$kind != "column", ]
+  )
 }
 
-#' Parse column names and types from psql's aligned output
+#' The query for the columns and rules of a table
 #'
-#' @param raw_output_string psql output of a query for column name and data type.
-#' @return A data frame with column_name and data_type.
+#' PostgreSQL writes each definition itself, so nothing that a rule can consist of gets lost. It reads pg_catalog,
+#' because information_schema shows most constraints only to a role that holds a privilege other than SELECT, and
+#' the sync role has none (checked 21.10.2026: 0 of raw's 126 primary keys).
+#'
+#' Two things differ from production. An identity column is BY DEFAULT, so that it accepts the ids from production
+#' in a later upsert too. An index that is not valid and a trigger that is switched off stay out, as production
+#' does not use them either.
+#'
+#' @param table Fully qualified table name, `"schema.table"`.
+#' @return The query. Each row of its result is a column or a rule, with
+#'   * kind: `"column"`, `"foreign key"` (of the table), `"foreign key to it"` (of another table),
+#'     `"all not null"`, `"not null"` (of one column), `"identity"`, `"index"` (also a constraint with one) or
+#'     `"other"`
+#'   * name: the column, or the rule as it is called in a message
+#'   * definition: the type of the column, or the statement that creates the rule
+#'   * detail: the expression of a generated column, the other table of a foreign key (`"schema.table"`), the
+#'     identity column, or the statement that creates an index without its name
+#'
+#'   A foreign key needs both tables, so it comes with the one that is loaded last. Those of the table come first:
+#'   when another program holds the other table up, everything starts anew. Those that point to the table need its
+#'   key, so they come after the keys.
+#'
+#'   NOT NULL comes twice: for all columns together, which reads the table only once (0.7 s instead of 6.4 s for
+#'   30 columns in 512 MB), and for each column, for when one of them does not fit.
 #' @noRd
-parse_column_data_types <- function(raw_output_string) {
-  # Split the string into lines
-  lines <- unlist(strsplit(raw_output_string, "\n"))
-
-  # Find lines that look like column definitions (contain a "|")
-  data_lines <- grep("\\|", lines, value = TRUE)
-
-  # Remove the header and separator
-  data_lines <- data_lines[-c(1)]
-
-  # Remove footer lines like "(7 rows)"
-  data_lines <- data_lines[!grepl("^\\(", data_lines)]
-
-  # Split and trim
-  parsed <- do.call(rbind, lapply(data_lines, function(line) {
-    parts <- strsplit(line, "\\|")[[1]]
-    data.frame(
-      column_name = trimws(parts[1]),
-      data_type = trimws(parts[2]),
-      stringsAsFactors = FALSE
+table_metadata_query <- function(table) {
+  # ---- start ---- #
+  name <- DBI::dbQuoteString(DBI::ANSI(), strsplit(table, ".", fixed = TRUE)[[1]])
+  paste0("
+    WITH t AS (
+      SELECT c.oid AS id, format('%I.%I', n.nspname, c.relname) AS tab
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = ", name[1], " AND c.relname = ", name[2], "
+    ), cols AS (
+      SELECT tab, attnum AS nr, attname AS col, format_type(atttypid, atttypmod) AS type, attnotnull, attidentity,
+             attgenerated, pg_get_expr(adbin, adrelid) AS value,
+             substring(pg_get_expr(adbin, adrelid) FROM '^nextval\\(''(.*)''::regclass\\)$') AS seq
+      FROM t JOIN pg_attribute ON attrelid = id LEFT JOIN pg_attrdef ON adrelid = id AND adnum = attnum
+      WHERE attnum > 0 AND NOT attisdropped
+    ), found (step, nr, kind, name, definition, detail) AS (
+      SELECT 1, nr, 'column', col::text, type, CASE WHEN attgenerated <> '' THEN value END FROM cols
+      UNION ALL
+      SELECT CASE contype WHEN 'p' THEN 5 WHEN 'c' THEN 11 ELSE 6 END, 0,
+             CASE contype WHEN 'c' THEN 'other' ELSE 'index' END,
+             CASE contype WHEN 'p' THEN 'the primary key ' WHEN 'u' THEN 'the unique constraint '
+                          WHEN 'c' THEN 'the check ' ELSE 'the exclusion constraint ' END || conname,
+             format('ALTER TABLE %s ADD CONSTRAINT %I %s', tab, conname, pg_get_constraintdef(k.oid)),
+             format('ALTER TABLE %s ADD %s', tab, pg_get_constraintdef(k.oid))
+      FROM t JOIN pg_constraint k ON conrelid = id WHERE contype IN ('p', 'u', 'x', 'c')
+      UNION ALL
+      SELECT CASE WHEN confrelid = id THEN 9 ELSE 2 END, 0,
+             CASE WHEN confrelid = id THEN 'foreign key to it' ELSE 'foreign key' END,
+             format('the foreign key %s (%s to %s)', conname, child.relname, parent.relname),
+             format('ALTER TABLE %I.%I ADD CONSTRAINT %I %s', child_schema.nspname, child.relname, conname,
+                    pg_get_constraintdef(k.oid)),
+             CASE WHEN confrelid = id THEN child_schema.nspname || '.' || child.relname
+                  ELSE parent_schema.nspname || '.' || parent.relname END
+      FROM t JOIN pg_constraint k ON conrelid = id OR confrelid = id
+           JOIN pg_class child ON child.oid = conrelid
+           JOIN pg_namespace child_schema ON child_schema.oid = child.relnamespace
+           JOIN pg_class parent ON parent.oid = confrelid
+           JOIN pg_namespace parent_schema ON parent_schema.oid = parent.relnamespace
+      WHERE contype = 'f'
+      UNION ALL
+      SELECT 3, 0, 'all not null', 'NOT NULL for all columns',
+             format('ALTER TABLE %s ', tab) || string_agg(format('ALTER %I SET NOT NULL', col), ', ' ORDER BY nr), NULL
+      FROM cols WHERE attnotnull GROUP BY tab
+      UNION ALL
+      SELECT 3, nr, 'not null', 'NOT NULL for the column ' || col,
+             format('ALTER TABLE %s ALTER %I SET NOT NULL', tab, col), NULL
+      FROM cols WHERE attnotnull
+      UNION ALL
+      SELECT 4, nr, 'identity', 'the identity column ' || col,
+             format('ALTER TABLE %s ALTER %I ADD GENERATED BY DEFAULT AS IDENTITY', tab, col), col
+      FROM cols WHERE attidentity <> ''
+      UNION ALL
+      SELECT 7, nr * 3, 'other', 'the sequence ' || seq,
+             format('CREATE SEQUENCE IF NOT EXISTS %s OWNED BY %s.%I', seq, tab, col), NULL
+      FROM cols WHERE seq IS NOT NULL
+      UNION ALL
+      SELECT 7, nr * 3 + 1, 'other', 'the next value of the sequence ' || seq,
+             format('SELECT setval(%L, COALESCE(MAX(%I), 1), MAX(%I) IS NOT NULL) FROM %s', seq, col, col, tab), NULL
+      FROM cols WHERE seq IS NOT NULL
+      UNION ALL
+      SELECT 7, nr * 3 + 2, 'other', 'the default of the column ' || col,
+             format('ALTER TABLE %s ALTER %I SET DEFAULT %s', tab, col, value), NULL
+      FROM cols WHERE value IS NOT NULL AND attgenerated = ''
+      UNION ALL
+      SELECT 8, 0, 'index', 'the index ' || relname, pg_get_indexdef(indexrelid),
+             replace(pg_get_indexdef(indexrelid), format(' INDEX %I ON ', relname), ' INDEX ON ')
+      FROM t JOIN pg_index ON indrelid = id JOIN pg_class c ON c.oid = indexrelid
+      WHERE indisvalid
+        AND NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = id AND conindid = indexrelid AND contype <> 'f')
+      UNION ALL
+      SELECT 10, objsubid, 'other', 'the comment of ' || coalesce('the column ' || col, 'the table'),
+             format('COMMENT ON ' || CASE objsubid WHEN 0 THEN 'TABLE %s' ELSE 'COLUMN %s.%I' END, tab, col)
+               || format(' IS %L', description), NULL
+      FROM t JOIN pg_description ON objoid = id AND classoid = 'pg_class'::regclass
+           LEFT JOIN (SELECT nr, col FROM cols) c ON nr = objsubid
+      UNION ALL
+      SELECT 12, 0, 'other', 'the trigger ' || tgname, pg_get_triggerdef(g.oid), NULL
+      FROM t JOIN pg_trigger g ON tgrelid = id WHERE NOT tgisinternal AND tgenabled <> 'D'
     )
-  }))
-
-  return(parsed)
+    SELECT kind, name, definition, detail FROM found ORDER BY step, nr, name")
 }
 
 # The PostgreSQL advisory lock of the sync: a number that nothing else uses in the local database
@@ -2765,8 +2457,9 @@ end_local_sync <- function(con, con_to_return, timeout_before) {
 
 # The version of the way the sync copies a table. Raise it when a change makes the copies that already
 # exist locally wrong: each of them is then downloaded once more. 0 stands for the copies made before
-# 0.0.0.9209, which can miss rows and have other column types than production.
-local_copy_version <- 1L
+# 0.0.0.9209, which can miss rows and have other column types than production, and 1 for those before
+# 0.0.0.9211, which can lack keys, NOT NULL rules, indexes, checks, defaults and comments.
+local_copy_version <- 2L
 
 #' Create the records of the copies, with every table that is there as an older copy
 #'
